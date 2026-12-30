@@ -320,3 +320,29 @@ Both passed in color and with `NO_COLOR=1`, including their native-only paste,
 resize and interrupt probes. An intentional frame assertion failure retained
 the assertion cause and captured frame, cleaned up the temporary directory
 and allowed a fresh session to start and exit normally.
+
+## Pure Haskell reducer tests
+
+Keep the pure test helpers in each demo. Both suites already use
+`Control.Monad.foldM` to thread state through inputs and `forM_` to visit
+cases. The remaining work is deciding what each transition proves.
+
+| Test decision | SEC/EDGAR | Ollama |
+| --- | --- | --- |
+| Source of expectations | An independent JSON trace supplies the physical key, expected leaf and optional draft at every step. Each named trace starts from the initial browser. | Typed keys drive a Haskell scenario. Each route starts fresh, then carries attempts and the ordered list of distinct endings across resets. |
+| Step and quit | `press :: Browser -> String -> Browser`. Quit produces an observable `Closed` state. Find and quit steps also check that the previous filing stays selected. | `press :: Key -> Replay -> Maybe Replay`. The local `step` fails on unexpected quit. A separate assertion requires `Nothing` on an explicit result-page quit. |
+| Observations | `checkStep` projects the browser into leaf, draft and selected filing. Separate checks cover Browse paste, accepted Find characters and the 20-character limit. | `check` opens the typed scene and compares route, page, reply, attempt count and endings. The scenario decides when review, ignored keys and reset must preserve those values. |
+
+A shared trace runner would still need both decoders or scenario builders,
+both quit conventions and both sets of observations. An equality wrapper
+would save only the comparison and would still need local failure context.
+Keep the kit’s emitter equality helper private as well. A future shared test
+would belong here if multiple consumers had to satisfy the same observable
+transition invariant with the same expectations.
+
+**Verification.** Both demos passed `bash ci/verify.sh`, including all 54
+steps of the six filing traces and 12 replay attempts (three endings and a
+repeat of Complete on each route). The kit passed `stack test`. In temporary
+copies, an incorrect filing expectation identified the trace, failing key and
+browser state. An incorrect completed reply identified the route and the
+expected and actual replay observations. [Tested filing suite](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/f2e38002adda3e11503b405175cdcd04701ad0d3/test/Traces.hs) · [Tested replay suite](https://github.com/black-belt-badger/ollama-brick-demo/blob/d0cf7a623ad1ce9aa1158d778c0e0abe6f26fb05/test/Routes.hs)
