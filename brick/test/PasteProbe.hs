@@ -9,6 +9,7 @@ import System.Environment (getArgs)
 import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket_, finally)
 import Control.Monad (replicateM_, unless)
+import Data.List (sort)
 import Foreign.C.Error (Errno(..), throwErrnoIfMinus1Retry)
 import Foreign.C.Types (CInt(..))
 import Foreign.Marshal.Array (allocaArray, peekArray)
@@ -66,6 +67,8 @@ main = do
     ["--info-once-scoped-hup"] -> observeInfoCaller 1 CatchInfoOnce scoped
     ["--mask-hup"] -> observeMaskedCaller run
     ["--mask-scoped-hup"] -> observeMaskedCaller scoped
+    ["--native-hup"] -> observeNativeCaller run
+    ["--native-scoped-hup"] -> observeNativeCaller scoped
     ["--scoped-hup"] -> scoped `finally` do
       -- This caller continues after the session and chooses its own policy.
       previous <- installHandler sigHUP Ignore Nothing
@@ -166,6 +169,27 @@ observeMaskedCaller action = do
           fail ("SIGHUP action mask changed from " ++ show before ++ " to " ++ show after)
   observeCaller (action `finally` verify) $ \control -> do
     awaitDelivery arrived
+    verify
+    checkpoint control "callback completed"
+
+foreign import ccall unsafe "probe_install_native_hup" installNativeHup :: IO CInt
+foreign import ccall unsafe "probe_native_hup_matches" nativeHupMatches :: IO CInt
+
+observeNativeCaller :: IO () -> IO ()
+observeNativeCaller action = do
+  _ <- throwErrnoIfMinus1Retry "install native SIGHUP" installNativeHup
+  let verify = do
+        members <- hupActionMask
+        matches <- throwErrnoIfMinus1Retry "inspect native SIGHUP" nativeHupMatches
+        unless (matches == 1 && members == sort [sigUSR1, sigTERM]) $
+          fail ("native SIGHUP action mismatch: handler/flags=" ++ show matches ++ " mask=" ++ show members)
+  verify
+  observeCaller (action `finally` verify) $ \control -> do
+    -- A blocked late HUP is pending here. The supervisor waits for the C
+    -- callback's write before acknowledging, including for process-directed HUP.
+    original <- getSignalMask
+    bracket_ (unblockSignals (addSignal sigHUP emptySignalSet)) (setSignalMask original)
+      (checkpoint control "native delivery enabled")
     verify
     checkpoint control "callback completed"
 

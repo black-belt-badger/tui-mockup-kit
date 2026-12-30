@@ -7,11 +7,14 @@ import System.Exit (ExitCode(..))
 
 #ifndef mingw32_HOST_OS
 import Brick.BChan (newBChan, writeBChan)
-import Control.Concurrent (forkIO, killThread, newEmptyMVar, putMVar, readMVar, runInBoundThread, takeMVar, tryPutMVar)
-import Control.Exception (bracket, bracketOnError, finally, fromException, mask, throwIO, try)
+import Control.Concurrent (forkIO, killThread, newEmptyMVar, putMVar, runInBoundThread, takeMVar, threadWaitRead)
+import Control.Exception (bracket, finally, fromException, mask, onException, throwIO, try)
 import Control.Monad (void, when)
-import Foreign.C.Error (Errno(..), eIO, throwErrnoIfMinus1Retry)
+import Foreign.C.Error (Errno(..), eIO, throwErrnoIfMinus1, throwErrnoIfMinus1Retry)
 import Foreign.C.Types (CInt(..))
+import Foreign.Marshal.Alloc (alloca)
+import Foreign.Ptr (Ptr)
+import Foreign.Storable (peek)
 import System.Posix.IO (closeFd, createPipe, fdWrite, stdInput, stdOutput)
 import System.Posix.Process (getProcessGroupID)
 import System.Posix.Terminal (getTerminalProcessGroupID, getTerminalAttributes, setTerminalAttributes, TerminalState(Immediately))
@@ -19,19 +22,22 @@ import System.Posix.Types (Fd(..))
 import System.IO (hIsTerminalDevice, stdout)
 import System.IO.Error (catchIOError, ioeGetLocation)
 import GHC.IO.Exception (ioe_errno)
-import System.Posix.Signals (Handler(Catch, Default, Ignore), addSignal, emptySignalSet, getSignalMask, setSignalMask, unblockSignals, installHandler, raiseSignal, sigHUP, sigSTOP, sigTERM, sigTSTP)
+import System.Posix.Signals (Handler(Catch), addSignal, emptySignalSet, getSignalMask, setSignalMask, unblockSignals, installHandler, raiseSignal, sigHUP, sigSTOP, sigTERM, sigTSTP)
 
 #ifdef linux_HOST_OS
+import Control.Concurrent (readMVar)
 import Control.Exception (mask_)
 import Control.Monad (join)
 import System.Posix.Signals.Exts (continueProcess, windowChange)
 #endif
 
-foreign import ccall unsafe "mockup_sighup_ignored" sighupIgnored :: IO CInt
+data HupScope
+foreign import ccall unsafe "mockup_take_hup" takeHup :: Ptr (Ptr HupScope) -> IO Fd
+foreign import ccall unsafe "mockup_release_hup" releaseHup :: Ptr HupScope -> CInt -> IO CInt
 foreign import ccall unsafe "mockup_tty_hung_up" ttyHungUp :: Fd -> IO CInt
 
 foreign import ccall unsafe "mockup_tty_sends_sighup" ttySendsHup :: Fd -> IO CInt
-foreign import ccall safe "mockup_wait_tty_hangup" waitTtyHangup :: Fd -> IO CInt
+foreign import ccall safe "mockup_wait_tty_hangup" waitTtyHangup :: Fd -> Fd -> IO CInt
 #endif
 
 data Lifecycle = Exit ExitCode | Suspend
@@ -116,56 +122,53 @@ withLifecycleEvents _ action = action Nothing
 #else
 withLifecycleEvents lifetime action = do
   channel <- newBChan 8
-  delivered <- newEmptyMVar
   let notify = writeBChan channel
       handler signal callback run = bracket
         (installHandler signal (Catch callback) Nothing)
         (\previous -> installHandler signal previous Nothing)
         (const run)
-      onHup = void (tryPutMVar delivered ()) >> notify (Exit (ExitFailure 129))
-      watch cancel = do
-        lost <- throwErrnoIfMinus1Retry "poll(terminal)" (waitTtyHangup cancel)
+      watch hupFd cancel = do
+        lost <- throwErrnoIfMinus1Retry "poll(terminal)" (waitTtyHangup cancel hupFd)
         when (lost /= 0) (notify (Exit (ExitFailure 129)))
-      runWatcher = bracket createPipe (\(r, w) -> closeFd r `finally` closeFd w) $ \(r, w) -> do
+      runWatcher hupFd = bracket createPipe (\(r, w) -> closeFd r `finally` closeFd w) $ \(r, w) -> do
         done <- newEmptyMVar
-        bracket (forkIO (watch r `finally` putMVar done ()))
+        bracket (forkIO (watch hupFd r `finally` putMVar done ()))
                 (\tid -> fdWrite w "x" >> killThread tid >> takeMVar done)
                 (const (action (Just channel)))
-      installHup = do
-        ignored <- throwErrnoIfMinus1Retry "sigaction(SIGHUP)" sighupIgnored
-        previous <- installHandler sigHUP (Catch onHup) Nothing
-        -- An inherited SIG_IGN need not have an entry in the RTS handler table.
-        pure $ case previous of
-          Default | ignored /= 0 -> Ignore
-          _ -> previous
-      restoreHup disposition = void (installHandler sigHUP disposition Nothing)
-      finishHup previous inputOwner outputOwner result = do
-        inputLost <- (/= 0) <$> ttyHungUp stdInput
-        outputLost <- (/= 0) <$> ttyHungUp stdOutput
-        if (inputOwner && inputLost) || (outputOwner && outputLost)
-          then do
-            -- POLLHUP can precede kernel delivery, including on an inherited
-            -- blocked mask. Consume the HUP before handing back this terminal.
-            runInBoundThread $ bracket getSignalMask setSignalMask $ \_ -> do
-              unblockSignals (addSignal sigHUP emptySignalSet)
-              readMVar delivered
-            restoreHup previous
-          else case (lifetime, previous, result) of
-            -- The controlling master is still live. Its peer has hung up and
-            -- the CLI is unwinding exit 129. A final poll cannot rule out a
-            -- kernel HUP between restoring SIG_DFL and process exit.
-            (Executable, Default, Left err)
-              | fromException err == Just (ExitFailure 129)
-              , (outputOwner && inputLost) || (inputOwner && outputLost) -> restoreHup Ignore
-            _ -> restoreHup previous
-  result <- mask $ \restore -> bracketOnError
-    installHup restoreHup $ \previous -> do
-      inputOwner <- (/= 0) <$> ttySendsHup stdInput
-      outputOwner <- (/= 0) <$> ttySendsHup stdOutput
-      result <- try $ restore $ handler sigTERM (notify (Exit (ExitFailure 143))) $
-        handler sigTSTP (notify Suspend) runWatcher
-      finishHup previous inputOwner outputOwner result
-      pure result
+      installHup = alloca $ \slot -> do
+        fd <- throwErrnoIfMinus1Retry "take SIGHUP" (takeHup slot)
+        scope <- peek slot
+        pure (scope, fd)
+      -- Cleanup always restores the original action, except for the CLI's
+      -- late default-HUP guard when the controlling master remains live.
+      withHup run = mask $ \restore -> do
+        (scope, hupFd) <- installHup
+        let release guardDefault = void $
+              throwErrnoIfMinus1 "restore SIGHUP" (releaseHup scope guardDefault)
+        (result, guardDefault) <- run restore hupFd `onException` release 0
+        release guardDefault
+        pure result
+  result <- withHup $ \restore hupFd -> do
+    inputOwner <- (/= 0) <$> ttySendsHup stdInput
+    outputOwner <- (/= 0) <$> ttySendsHup stdOutput
+    result <- try $ restore $ handler sigTERM (notify (Exit (ExitFailure 143))) $
+      handler sigTSTP (notify Suspend) (runWatcher hupFd)
+    inputLost <- (/= 0) <$> ttyHungUp stdInput
+    outputLost <- (/= 0) <$> ttyHungUp stdOutput
+    -- POLLHUP can precede signal delivery. Consume the controlling HUP
+    -- before restoring a disposition that might terminate the caller.
+    let controllingLost = (inputOwner && inputLost) || (outputOwner && outputLost)
+    when controllingLost $
+      runInBoundThread $ bracket getSignalMask setSignalMask $ \_ -> do
+        unblockSignals (addSignal sigHUP emptySignalSet)
+        threadWaitRead hupFd
+    let guardDefault = case (lifetime, result) of
+          (Executable, Left err)
+            | fromException err == Just (ExitFailure 129)
+            , not controllingLost
+            , (outputOwner && inputLost) || (inputOwner && outputLost) -> 1
+          _ -> 0
+    pure (result, guardDefault)
   either throwIO pure result
 #endif
 

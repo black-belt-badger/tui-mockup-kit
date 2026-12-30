@@ -240,6 +240,13 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
                  Process.kill('HUP', pid) if custom && !late
                  parent_control.write('x')
                  if custom
+                   if %w[--native-hup --native-scoped-hup].include?(command.last)
+                     read_frame(parent_control, 'native delivery enabled')
+                     Timeout.timeout(8) do
+                       sleep 0.001 until File.size?(errors.path)
+                     end
+                     parent_control.write('x')
+                   end
                    read_frame(parent_control, 'callback completed')
                    assert_hup_state(pid, label, mask, once ? :default : :catch, pending: false)
                    if info && !once
@@ -401,7 +408,7 @@ if brick
     probes = if %i[custom blocked_custom].include?(policy)
                %w[--custom-hup --custom-scoped-hup --once-hup --once-scoped-hup
                   --info-hup --info-scoped-hup --info-once-hup --info-once-scoped-hup
-                  --mask-hup --mask-scoped-hup]
+                  --mask-hup --mask-scoped-hup --native-hup --native-scoped-hup]
              else
                %w[--inspect-hup --inspect-scoped-hup]
              end

@@ -911,6 +911,37 @@ order and initial HUP mask (blocked or unblocked).
 At verification SEC/EDGAR `a6b8663` and Ollama `bde4535` pinned kit `0dd0689`.
 [Mask probe](brick/test/hup-action-mask.c) · [Caller fixture](brick/test/PasteProbe.hs) · [PTY assertions](test/terminal-loss.rb)
 
+### Native SIGHUP handler with a non-empty action mask
+
+A C caller installed its own SIGHUP handler with `sigaction`, `SA_RESTART`
+and an effective `sa_mask` of precisely `{SIGUSR1, SIGTERM}`. On kit
+`9bc5449`, closing controlling stdin first left the scoped caller with
+`SIG_DFL` in cleanup. The Haskell handler returned by `installHandler`
+could not represent the caller's native callback or its action mask.
+
+Both Brick entry points now save the kernel action when taking ownership
+of SIGHUP and reinstall it in a single `sigaction` call. The native Brick
+handler wakes the existing terminal watcher via a socket pair. The Haskell
+runtime's caller callback table stays in place. SIGHUP ownership is
+process-wide, so one Brick runner can hold it at a time. The executable's
+late-hangup guard still applies when the original disposition was default.
+[Native action and watcher](brick/cbits/input_hangup.c) · [Runner](brick/src/TUI/Mockup/Brick/Lifetime.hs)
+
+Run `bash brick/test/paste.sh` on Linux. Before takeover, at entry to
+caller cleanup, and after delivery, the fixture checks the native function
+pointer, `SA_RESTART` and every signal in `sa_mask`. The callback also checks
+that SIGUSR1 and SIGTERM are blocked while it executes. With the controlling
+PTY closed first, a fresh supervisor-sent HUP reaches the restored callback.
+With the peer closed first, closing the controlling PTY in caller cleanup
+delivers the kernel HUP. The supervisor checks one callback, restoration of
+the caller thread's separate signal mask, and a normal exit of 129.
+
+The regression covers 16 combinations across both runners, controlling stdin
+or stdout, both close orders, and SIGHUP initially blocked or unblocked.
+On Linux 6.12.122 all 16 passed 20 times each (320 normal exits with status 129).
+At verification SEC/EDGAR `abc9f42` and Ollama `1671c69` pinned kit `9bc5449`.
+[Native caller](brick/test/hup-action-mask.c) · [Cleanup checkpoints](brick/test/PasteProbe.hs) · [PTY assertions](test/terminal-loss.rb)
+
 ### Player read EIO on input-only disconnect
 
 On Linux 6.12 with Node 24, the player sometimes printed `read EIO` and exited
