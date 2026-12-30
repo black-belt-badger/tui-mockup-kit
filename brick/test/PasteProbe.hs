@@ -9,6 +9,7 @@ import System.Environment (getArgs)
 import Control.Exception (finally)
 import Control.Monad (unless)
 import System.Environment (getExecutablePath)
+import System.IO (hIsTerminalDevice, hPutStrLn, stderr, stdout)
 import System.Posix.Process (executeFile)
 import System.Posix.Signals (Handler(Default), addSignal, blockSignals, emptySignalSet,
                             getSignalMask, inSignalSet, installHandler, sigHUP, unblockSignals)
@@ -38,7 +39,10 @@ main = do
       unless (inSignalSet sigHUP mask) (fail "caller's SIGHUP mask changed")
       previous <- installHandler sigHUP Default Nothing
       case previous of
-        Default -> unblockSignals hup >> putStrLn "caller unmasked SIGHUP"
+        Default -> do
+          unblockSignals hup
+          outputLive <- hIsTerminalDevice stdout
+          hPutStrLn (if outputLive then stdout else stderr) "caller unmasked SIGHUP"
         _ -> fail "caller's SIGHUP disposition changed"
     _ -> run
 #else

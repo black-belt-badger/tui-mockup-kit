@@ -7,31 +7,30 @@ import System.Exit (ExitCode(..))
 
 #ifndef mingw32_HOST_OS
 import Brick.BChan (newBChan, writeBChan)
-import Control.Concurrent (forkIO, killThread, newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent (forkIO, killThread, newEmptyMVar, putMVar, readMVar, runInBoundThread, takeMVar, tryPutMVar)
 import Control.Exception (bracket, finally)
-import Control.Monad (when)
+import Control.Monad (void, when)
 import Foreign.C.Error (Errno(..), eIO, throwErrnoIfMinus1Retry)
 import Foreign.C.Types (CInt(..))
 import System.Posix.IO (closeFd, createPipe, fdWrite, stdInput, stdOutput)
 import System.Posix.Process (getProcessGroupID)
 import System.Posix.Terminal (getTerminalProcessGroupID, getTerminalAttributes, setTerminalAttributes, TerminalState(Immediately))
 import System.Posix.Types (Fd(..))
-import System.IO (hIsTerminalDevice, stdin, stdout)
+import System.IO (hIsTerminalDevice, stdout)
 import System.IO.Error (catchIOError, ioeGetLocation)
 import GHC.IO.Exception (ioe_errno)
-import System.Posix.Signals (Handler(Catch), installHandler, raiseSignal, sigHUP, sigSTOP, sigTERM, sigTSTP)
+import System.Posix.Signals (Handler(Catch), addSignal, emptySignalSet, getSignalMask, setSignalMask, unblockSignals, installHandler, raiseSignal, sigHUP, sigSTOP, sigTERM, sigTSTP)
 
 #ifdef linux_HOST_OS
-import Control.Concurrent (readMVar)
 import Control.Exception (mask_)
-import Control.Monad (join, void)
+import Control.Monad (join)
 import System.Posix.Signals.Exts (continueProcess, windowChange)
 #endif
 
 foreign import ccall unsafe "mockup_tty_hung_up" ttyHungUp :: Fd -> IO CInt
 
 foreign import ccall unsafe "mockup_tty_sends_sighup" ttySendsHup :: Fd -> IO CInt
-foreign import ccall safe "mockup_wait_tty_hangup" waitTtyHangup :: Fd -> CInt -> CInt -> IO CInt
+foreign import ccall safe "mockup_wait_tty_hangup" waitTtyHangup :: Fd -> IO CInt
 #endif
 
 data Lifecycle = Exit ExitCode | Suspend
@@ -115,22 +114,37 @@ withLifecycleEvents action = action Nothing
 #else
 withLifecycleEvents action = do
   channel <- newBChan 8
-  inputHup <- ttySendsHup stdInput
-  outputHup <- ttySendsHup stdOutput
+  delivered <- newEmptyMVar
   let notify = writeBChan channel
-      handler signal code run = bracket
-        (installHandler signal (Catch (notify code)) Nothing)
+      handler signal callback run = bracket
+        (installHandler signal (Catch callback) Nothing)
         (\previous -> installHandler signal previous Nothing)
         (const run)
+      onHup = void (tryPutMVar delivered ()) >> notify (Exit (ExitFailure 129))
       watch cancel = do
-        lost <- throwErrnoIfMinus1Retry "poll(terminal)" (waitTtyHangup cancel inputHup outputHup)
+        lost <- throwErrnoIfMinus1Retry "poll(terminal)" (waitTtyHangup cancel)
         when (lost /= 0) (notify (Exit (ExitFailure 129)))
-  handler sigHUP (Exit (ExitFailure 129)) $ handler sigTERM (Exit (ExitFailure 143)) $ handler sigTSTP Suspend $
-    bracket createPipe (\(r, w) -> closeFd r `finally` closeFd w) $ \(r, w) -> do
-      done <- newEmptyMVar
-      bracket (forkIO (watch r `finally` putMVar done ()))
-              (\tid -> fdWrite w "x" >> killThread tid >> takeMVar done)
-              (const (action (Just channel)))
+      runWatcher = bracket createPipe (\(r, w) -> closeFd r `finally` closeFd w) $ \(r, w) -> do
+        done <- newEmptyMVar
+        bracket (forkIO (watch r `finally` putMVar done ()))
+                (\tid -> fdWrite w "x" >> killThread tid >> takeMVar done)
+                (const (action (Just channel)))
+      -- Either endpoint can wake the watcher. Check the controlling PTY
+      -- again at teardown: it may have closed while its peer was being
+      -- cleaned up. A POLLHUP can precede the kernel's SIGHUP delivery.
+      settleHup inputHup outputHup = do
+        let lost owner fd = if owner == 0 then pure False else (/= 0) <$> ttyHungUp fd
+        inputLost <- lost inputHup stdInput
+        outputLost <- lost outputHup stdOutput
+        when (inputLost || outputLost) $ runInBoundThread $
+          bracket getSignalMask setSignalMask $ \_ -> do
+            unblockSignals (addSignal sigHUP emptySignalSet)
+            readMVar delivered
+  handler sigHUP onHup $ do
+    inputHup <- ttySendsHup stdInput
+    outputHup <- ttySendsHup stdOutput
+    handler sigTERM (notify (Exit (ExitFailure 143))) $ handler sigTSTP (notify Suspend) $
+      runWatcher `finally` settleHup inputHup outputHup
 #endif
 
 shutdownTerminal :: ExitCode -> V.Vty -> IO ()
@@ -145,11 +159,10 @@ shutdownTerminal status vty
     -- Vty restores input before releasing the display. If the input PTY
     -- vanished, tcsetattr can fail while a separate output PTY still works.
     recover err = do
-      inputLive <- hIsTerminalDevice stdin
+      guardHangup stdInput "setTerminalAttributes" (ioError err)
       outputLive <- hIsTerminalDevice stdout
-      case (inputLive, outputLive) of
-        (False, True) -> V.releaseDisplay out `finally` V.releaseTerminal out
-        (False, False) -> pure ()
-        (True, _) -> ioError err
+      when outputLive $
+        writing (V.releaseDisplay out) `finally` writing (V.releaseTerminal out)
+    writing = guardHangup stdOutput "fdWriteBuf"
     out = V.outputIface vty
 #endif

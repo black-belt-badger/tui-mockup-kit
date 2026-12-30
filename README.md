@@ -572,6 +572,7 @@ runs. These are the observed outcomes on Linux after a first frame and a key.
 | Zero-byte read on a live tty | stdin ends, exits 0 | Vty emits no EOF event. A subsequent key works and ordinary quit exits 0 | The tty remains available for restoration on exit |
 | Only the input PTY master closes, no signal | Exits 129 | Exits 129 | The surviving output receives the screen, cursor and paste resets. The vanished input cannot be restored |
 | Only the output PTY master closes | Exits 129 | Exits 129 | The surviving input regains its exact original termios. The disconnected display cannot receive resets |
+| Both separate PTY masters close | Exits 129 | Exits 129 | Independent stderr and the parent wait status survive. Neither tty is available for a post-exit restoration check |
 | Shared input/output master closes | Exits 129 | Exits 129 | An independent parent can verify the exit. There is no surviving display or termios snapshot |
 
 Ctrl+D during raw input is a byte. To exercise a genuine zero-byte read while
@@ -593,7 +594,7 @@ input. The POSIX signal path has no Windows counterpart in this suite.
 The kit owns the [Linux PTY fixture](test/terminal-loss.rb) and the [attached
 tmux check](test/tmux.sh). Run `bash test/player-runtime.sh` with the player's
 dependencies installed and `bash brick/test/paste.sh` for the native probe.
-The Linux fixture uses Ruby's standard library, `stty` and `ps`.
+The Linux fixture uses Ruby's standard library, `stty` and `/proc`.
 tmux checks emulator state and pastes into the returned shell. The split-PTY
 fixture checks the reset bytes on the output wire. Filing selection, Find
 drafts, replay routes and endings remain in their demo suites. Neither demo
@@ -620,8 +621,9 @@ watcher polled stdin and its cancellation pipe, so it missed stdout hangup.
 On Linux the player now checks stdout every 250 ms, without writing a frame.
 Its stdout error listener checks the output descriptor and gives a write
 `EIO` the same short confirmation window used for reads. The POSIX Brick
-watcher includes stdout in its blocking poll. On Linux it lets the kernel
-SIGHUP initiate exit when the lost endpoint owns the controlling PTY.
+watcher includes stdout in its blocking poll. On Linux the runner records
+which endpoint owns the controlling PTY so teardown can account for the
+kernel SIGHUP even when the other endpoint closes first.
 Vty can reach a failed redraw or display release before the watcher’s event
 is handled. The runner accepts `fdWriteBuf` / `EIO` from these Vty operations
 only when stdout reports `POLLHUP`. The normal input cleanup still runs.
@@ -642,6 +644,50 @@ disconnect cases and 25 attached-display controls. All 150 disconnects gave
 the parent raw wait status 33024, empty stderr and restored input termios.
 SEC/EDGAR `c783c2b` and Ollama `8160273` used the preceding kit revision
 `e8dac97` when these shared probes ran.
+
+### Closing both separate PTYs
+
+On Linux 6.12, the supervisor drove a real key through the common player and
+the Brick probe, waited for the updated frame, then closed both masters. It
+ran each close pattern with no controlling tty, with stdin controlling, and
+with stdout controlling. The ordered cases close the masters back-to-back.
+For concurrent closure two worker processes each own one final master
+reference. A single pipe barrier releases both, leaving the order to the kernel.
+
+| Check | Common player | Brick runner |
+|---|---:|---:|
+| Input first, across the three controlling-tty configurations | 120/120 | 120/120 |
+| Output first, across the same configurations | 120/120 | 120/120 |
+| Concurrent close, across the same configurations | 120/120 | 120/120 |
+| Second close during cleanup of the surviving endpoint, both directions | 50/50 | 50/50 |
+| Controlling endpoint closes second during cleanup with inherited SIGHUP blocked | — | 50/50 |
+
+Every pass required a child exit within eight seconds and a parent wait status
+of `WIFEXITED` with code 129. Ordinary probes required empty stderr. In the
+blocked-signal probe the caller writes one marker to independent stderr after
+checking its restored signal disposition and unblocking SIGHUP. Once both masters
+have closed, neither a termios snapshot nor display reset bytes can be verified.
+
+Two timing windows mattered. With kit `f8190e3`, Vty could fail to restore
+the lost input, select the still-live output for cleanup, then get
+`fdWriteBuf` / `EIO` when the output closed. The syscall trace showed both
+reset writes failing and `exit_group(1)`. The fallback now guards each write
+with the same stdout `POLLHUP` check as a redraw. In the other failure, the
+non-controlling master woke the watcher and the controlling master closed
+during cleanup. Unmasking the pending kernel SIGHUP in the caller killed the
+old probe. Brick now checks the controlling descriptor at teardown and, on
+confirmed hangup, allows SIGHUP delivery on a bound OS thread before restoring
+the caller’s mask and disposition. The fixed trace ends with the caller’s
+marker and a normal exit of 129.
+
+The JavaScript player already handled these interleavings. In an input-first
+trace both terminal checks failed with `EIO` and the parent observed 129.
+To reproduce the cleanup windows, the test pauses the real display reset
+write or input-mode restore, closes the remaining master, and releases the
+operation. Run `bash test/player-runtime.sh` with player dependencies installed
+and `bash brick/test/paste.sh`. At verification time, SEC/EDGAR `dd682c5`
+and Ollama `c649e30` both pinned kit `f8190e3`.
+[Shared PTY tests](test/terminal-loss.rb) · [Brick teardown](brick/src/TUI/Mockup/Brick/Lifetime.hs) · [Player teardown](player/terminal.mjs)
 
 ### Player read EIO on input-only disconnect
 
@@ -688,12 +734,12 @@ Both outcomes appear as 129 in Bash. Only normal exit gives the parent
 `WIFEXITED(status)` and `WEXITSTATUS(status) == 129`.
 [Linux PTY close](https://codebrowser.dev/linux/linux/drivers/tty/pty.c.html#pty_close) · [Kernel signal delivery](https://codebrowser.dev/linux/linux/drivers/tty/tty_jobctrl.c.html#tty_signal_session_leader)
 
-The runner records whether stdin is the Linux PTY slave for which it is the
-controlling session leader. On that descriptor, `POLLHUP` leaves exit to the
-installed signal handler. The watcher waits on its cancellation pipe with
-SIGHUP unblocked on that OS thread during `ppoll`. This also handles a mask
-inherited across exec. Other input PTYs still use poll to exit when no kernel
-signal is due. [Watcher](brick/cbits/input_hangup.c) · [Signal and pipe lifetime](brick/src/TUI/Mockup/Brick/Lifetime.hs)
+The runner records which Linux PTY slave is the controlling terminal of the
+session leader. The original single-endpoint fix used a cancellable `ppoll`
+with SIGHUP unblocked on the watcher thread. With separate endpoints either
+one can now initiate exit. Teardown confirms delivery if the controlling
+endpoint has hung up before handing signal handling back to the caller.
+[Watcher](brick/cbits/input_hangup.c) · [Signal and pipe lifetime](brick/src/TUI/Mockup/Brick/Lifetime.hs)
 
 The old probe failed on the 14th ordinary disconnect. The regression blocks
 SIGHUP before exec, closes the real controlling master after a rendered

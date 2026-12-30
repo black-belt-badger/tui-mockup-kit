@@ -23,33 +23,86 @@ def check_modes(bytes, enabled)
   modes.each { |mode| raise "missing DEC mode #{mode}" unless bytes.include?("\e[?#{mode}") }
 end
 
-def check_case(mode, brick, command)
+# Each worker owns the final reference to a different master. EOF on the
+# shared gate releases both workers; the kernel chooses the close order.
+def close_concurrently(input, display)
+  workers = []
+  IO.pipe do |gate, release|
+    IO.pipe do |ready, announce|
+      [input, display].each do |master|
+        workers << fork do
+          release.close
+          ready.close
+          (master == input ? display : input).close
+          announce.write('r')
+          announce.close
+          gate.read
+          master.close
+          exit! 0
+        end
+      end
+      announce.close
+      gate.close
+      Timeout.timeout(8) do
+        raise 'closers failed to arm' unless ready.read(2) == 'rr'
+        input.close
+        display.close
+        release.close
+        until workers.empty?
+          _, status = Process.wait2(workers.first)
+          workers.shift
+          raise "PTY closer failed: #{status.inspect}" unless status.success?
+        end
+      end
+    end
+  end
+ensure
+  workers.each do |worker|
+    begin
+      Process.kill('KILL', worker)
+    rescue Errno::ESRCH
+      # Already exited; collect its status below.
+    end
+    Process.wait(worker)
+  end
+end
+
+def check_case(mode, brick, command, controller: nil)
+  both = %i[input_first output_first concurrent].include?(mode)
   input, slave = PTY.open
+  reset_write = mode == :lose_output_during_reset
+  reset_input = mode == :lose_input_during_restore
   read_error = %i[early_input_eio live_input_eio].include?(mode)
   write_probe = %i[output_redraw live_output_eio].include?(mode)
-  if read_error || write_probe
+  gated = read_error || write_probe || reset_write || reset_input
+  if gated
     ack_read, ack_write = IO.pipe
     ack_read.nonblock = false
   end
-  separate_display = read_error || write_probe || %i[input_loss deferred_hup output_loss foreground_output_loss].include?(mode)
+  separate_display = both || gated || %i[input_loss deferred_hup output_loss foreground_output_loss].include?(mode)
   display, screen = separate_display ? PTY.open : [input, slave]
   slave.winsize = screen.winsize = [24, 100]
   if write_probe || %i[output_loss foreground_output_loss].include?(mode)
     raise 'stty failed' unless system('stty', '-echo', in: slave)
   end
   original = attributes(slave)
-  controlling = %i[foreground_loss deferred_hup foreground_output_loss].include?(mode)
+  controller = :input if %i[foreground_loss deferred_hup].include?(mode)
+  controller = :output if mode == :foreground_output_loss
+  control_slave = { input: slave, output: screen }[controller]
+  label = (both || controller) ? "#{mode} (ctty=#{controller || 'none'})" : mode
   errors = Tempfile.create('terminal-loss-stderr')
   pid = fork do
     Process.setsid
     # Acquire a controlling terminal only for the kernel SIGHUP case.
-    File.open(mode == :foreground_output_loss ? screen.path : slave.path, 'r+') if controlling
+    File.open(control_slave.path, 'r+') if control_slave
     STDIN.reopen(slave)
     STDOUT.reopen(screen)
     STDERR.reopen(errors)
     extra_fds = ack_read ? { 3 => ack_read } : {}
     env = { 'TERM' => 'xterm-256color' }
-    env['MOCKUP_TEST_OUTPUT_WRITE'] = '1' if write_probe && brick
+    env['MOCKUP_TEST_OUTPUT_WRITE'] = '1' if (write_probe || reset_write) && brick
+    env['MOCKUP_TEST_RESET_WRITE'] = '1' if reset_write
+    env['MOCKUP_TEST_RESET_INPUT'] = '1' if reset_input
     exec(env, *command, extra_fds)
   end
 
@@ -59,8 +112,11 @@ def check_case(mode, brick, command)
   # Ctrl+D in raw mode is a byte. A subsequent key must still reach the app.
   input.write("\x04a")
   read_frame(display, brick ? 'key=a' : 'Input accepted')
-  group = IO.popen(['ps', '-o', 'tpgid=', '-p', pid.to_s], &:read).to_i
-  raise "unexpected foreground group #{group}" unless group == (controlling ? pid : -1)
+  # /proc stat supplies both tty_nr and tpgid so the split cases also
+  # verify which endpoint can generate the kernel SIGHUP.
+  tty, group = File.read("/proc/#{pid}/stat").rpartition(') ').last.split.values_at(4, 5).map(&:to_i)
+  expected_tty = control_slave ? [control_slave.stat.rdev, pid] : [0, -1]
+  raise "#{label}: unexpected tty/group #{[tty, group]}" unless [tty, group] == expected_tty
   bytes = ''.b
   expected = case mode
              when :hup, :term
@@ -83,6 +139,31 @@ def check_case(mode, brick, command)
                input.close if mode == :early_input_eio
                ack_write.write('x')
                mode == :early_input_eio ? 129 : 1
+             when :lose_output_during_reset
+               ack_write.write('w')
+               input.close
+               read_frame(display, 'output write pending')
+               display.close
+               ack_write.write('x')
+               129
+             when :lose_input_during_restore
+               ack_write.write('r')
+               display.close
+               read_frame(input, 'input restore pending')
+               input.close
+               ack_write.write('x')
+               129
+             when :input_first
+               input.close
+               display.close
+               129
+             when :output_first
+               display.close
+               input.close
+               129
+             when :concurrent
+               close_concurrently(input, display)
+               129
              when :output_loss, :foreground_output_loss
                display.close
                129
@@ -98,12 +179,12 @@ def check_case(mode, brick, command)
                129
              end
 
-  _, status = Timeout.timeout(8) { Process.wait2(pid) }
+  _, status = Timeout.timeout(8, Timeout::Error, "#{label}: runner did not exit within 8s") { Process.wait2(pid) }
   pid = nil
   errors.rewind
   diagnostic = errors.read
   unless status.exited? && status.exitstatus == expected
-    raise "#{mode}: expected normal exit #{expected}, got #{status.inspect}: #{diagnostic}"
+    raise "#{label}: expected normal exit #{expected}, got #{status.inspect}: #{diagnostic}"
   end
   raise 'termios changed' if !input.closed? && attributes(slave) != original
   # After wait, close the supervisor's slave copy so the output drain ends.
@@ -118,15 +199,17 @@ def check_case(mode, brick, command)
       end
     end
   end
-  if mode == :live_input_eio
+  if command.include?('--defer-hup') && display.closed?
+    raise "missing caller cleanup or unexpected stderr: #{diagnostic}" unless diagnostic == "caller unmasked SIGHUP\n"
+  elsif mode == :live_input_eio
     raise "missing read EIO diagnostic: #{diagnostic}" unless diagnostic.include?('fixture read EIO')
   elsif mode == :live_output_eio
     marker = brick ? 'fdWriteBuf' : 'fixture write EIO'
     raise "missing write error: #{diagnostic}" unless diagnostic.include?(marker)
   else
-    raise "unexpected stderr for #{mode}: #{diagnostic}" unless diagnostic.empty?
+    raise "unexpected stderr for #{label}: #{diagnostic}" unless diagnostic.empty?
   end
-  puts "PASS #{brick ? 'Brick' : 'player'} #{mode} (exit #{expected})"
+  puts "PASS #{brick ? 'Brick' : 'player'} #{label} (exit #{expected})"
 ensure
   if pid
     begin
@@ -150,6 +233,10 @@ command = brick ? ARGV : ['node', "#{kit}/player/terminal.mjs", "#{kit}/test/run
   check_case(mode, brick, command)
 end
 
+%i[input_first output_first concurrent].product([nil, :input, :output]).each do |mode, controller|
+  check_case(mode, brick, command, controller: controller)
+end
+
 # Force the poll-first ordering. Returning to a caller that unmasks a pending
 # kernel SIGHUP must still give waitpid a normal exit of 129.
 check_case(:deferred_hup, true, command + ['--defer-hup']) if brick
@@ -161,3 +248,15 @@ end
 
 output_probe = brick ? command : ['node', '--import', "#{kit}/test/runtime/output-write-error.mjs", *command.drop(1)]
 %i[output_redraw live_output_eio].each { |mode| check_case(mode, brick, output_probe) }
+
+# The second master goes away after cleanup has already selected it for
+# restoration. The probe resumes the real write or tcsetattr on that fd.
+check_case(:lose_output_during_reset, brick, output_probe)
+check_case(:lose_input_during_restore, brick, output_probe)
+
+if brick
+  # The non-controlling peer wakes poll first. Only the second close
+  # generates the HUP that the caller will unmask after runTerminal.
+  check_case(:lose_output_during_reset, true, command + ['--defer-hup'], controller: :output)
+  check_case(:lose_input_during_restore, true, command + ['--defer-hup'], controller: :input)
+end

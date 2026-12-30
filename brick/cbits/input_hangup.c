@@ -5,8 +5,6 @@
 
 #ifdef __linux__
 #include <linux/major.h>
-#include <pthread.h>
-#include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/sysmacros.h>
 #include <termios.h>
@@ -46,8 +44,8 @@ int mockup_tty_sends_sighup(int fd)
 }
 
 /* No POLLIN/POLLOUT subscriptions: only terminal loss or cancellation
-   should wake this thread. Track which endpoint owns the controlling PTY. */
-int mockup_wait_tty_hangup(int cancel_fd, int input_sends_hup, int output_sends_hup)
+   should wake this thread. */
+int mockup_wait_tty_hangup(int cancel_fd)
 {
     struct pollfd fds[] = {
         { STDIN_FILENO, 0, 0 },
@@ -60,26 +58,6 @@ int mockup_wait_tty_hangup(int cancel_fd, int input_sends_hup, int output_sends_
         if (fds[2].revents)
             return 0;
 
-#ifdef __linux__
-        if ((input_sends_hup && (fds[0].revents & POLLHUP)) ||
-            (output_sends_hup && (fds[1].revents & POLLHUP))) {
-            /* The session leader must receive the kernel SIGHUP before
-               teardown restores the caller's signal disposition. */
-            sigset_t mask;
-            int err = pthread_sigmask(SIG_SETMASK, NULL, &mask);
-            if (err) {
-                errno = err;
-                return -1;
-            }
-            sigdelset(&mask, SIGHUP);
-            if (ppoll(&fds[2], 1, NULL, &mask) < 0)
-                return -1;
-            return 0;
-        }
-#else
-        (void)input_sends_hup;
-        (void)output_sends_hup;
-#endif
         if (fds[0].revents || (fds[1].revents & POLLHUP))
             return 1;
         /* An invalid or errored output alone is no proof of hangup. Let
