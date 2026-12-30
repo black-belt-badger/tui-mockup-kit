@@ -68,10 +68,17 @@ ensure
   end
 end
 
-# Read the bound caller thread's mask and process disposition without changing
-# them. SigPnd and ShdPnd cover thread-local and process-directed pending HUP.
+# The caller samples its own thread mask. Only disposition and pending HUP
+# are read externally while the acknowledgement holds the caller in cleanup.
+def checkpoint_mask(control, marker)
+  line = Timeout.timeout(8) { control.gets }
+  match = /\A(\d+) #{Regexp.escape(marker)}\n\z/.match(line)
+  raise "expected mask and #{marker.inspect}, received #{line.inspect}" unless match
+  Integer(match[1], 10)
+end
+
 def hup_state(pid)
-  fields = File.read("/proc/#{pid}/status").scan(/^(SigBlk|SigIgn|SigCgt|SigPnd|ShdPnd):\s*(\h+)$/).to_h
+  fields = File.read("/proc/#{pid}/status").scan(/^(SigIgn|SigCgt|SigPnd|ShdPnd):\s*(\h+)$/).to_h
   bits = ->(field) { Integer(fields.fetch(field), 16) }
   disposition = if bits.call('SigIgn').odd?
                   :ignore
@@ -80,11 +87,11 @@ def hup_state(pid)
                 else
                   :default
                 end
-  [bits.call('SigBlk'), disposition, (bits.call('SigPnd') | bits.call('ShdPnd')).odd?]
+  [disposition, (bits.call('SigPnd') | bits.call('ShdPnd')).odd?]
 end
 
-def assert_hup_state(pid, label, mask, disposition, pending: nil)
-  observed_mask, observed_handler, observed_pending = hup_state(pid)
+def assert_hup_state(pid, label, observed_mask, mask, disposition, pending: nil)
+  observed_handler, observed_pending = hup_state(pid)
   return if observed_mask == mask && Array(disposition).include?(observed_handler) &&
             (pending.nil? || observed_pending == pending)
   raise "#{label}: SIGHUP mask/handler/pending #{[observed_mask, observed_handler, observed_pending]}, " \
@@ -152,8 +159,8 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
                      []
                    end
   if inherited
-    read_frame(parent_control, 'before takeover')
-    mask, disposition, pending = hup_state(pid)
+    mask = checkpoint_mask(parent_control, 'before takeover')
+    disposition, pending = hup_state(pid)
     if custom && mask[Signal.list.fetch('USR2') - 1].zero?
       raise "#{label}: missing unrelated blocked SIGUSR2 at startup"
     end
@@ -220,11 +227,11 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
                late = mode == :late_controlling_hup
                first_master, second_master = late ? [peer, controlling] : [controlling, peer]
                first_master.close
-               read_frame(parent_control, 'caller cleanup pending')
+               observed = checkpoint_mask(parent_control, 'caller cleanup pending')
                if inherited
                  cli_guard = late && command.last == '--inspect-hup'
                  returned = cli_guard && disposition == :default ? :ignore : disposition
-                 assert_hup_state(pid, label, mask, returned, pending: false)
+                 assert_hup_state(pid, label, observed, mask, returned, pending: false)
                end
                if custom && !File.binread(errors.path).empty?
                  raise "#{label}: caller handler ran before the second close"
@@ -232,7 +239,14 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
                second_master.close
                parent_control.write('x')
                if inherited
-                 read_frame(parent_control, 'second master closed')
+                 observed = checkpoint_mask(parent_control, 'second master closed')
+                 if command.last == '--checkpoint-window-hup'
+                   live = Integer(File.read("/proc/#{pid}/status")[/^SigBlk:\s*(\h+)$/, 1], 16)
+                   int_bit = 1 << (Signal.list.fetch('INT') - 1)
+                   unless (mask & int_bit).zero? && (live & int_bit).positive?
+                     raise "#{label}: expected temporary SIGINT block during acknowledgement, saw #{live}"
+                   end
+                 end
                  # The caller owns a late HUP. Linux may queue a blocked
                  # ignored signal too, so leave that one bit unconstrained.
                  pending = if late && blocked
@@ -244,7 +258,7 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
                  # An unblocked one-shot action may already have reset to default.
                  # Sample its final disposition after the callback acknowledges delivery.
                  possible_handlers = once && late && !blocked ? [:catch, :default] : returned
-                 assert_hup_state(pid, label, mask, possible_handlers, pending: pending)
+                 assert_hup_state(pid, label, observed, mask, possible_handlers, pending: pending)
                  if custom && (!late || blocked) && !File.binread(errors.path).empty?
                    raise "#{label}: unexpected caller delivery before unblocking or fresh HUP"
                  end
@@ -271,15 +285,15 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
                      end
                      parent_control.write('x')
                    end
-                   read_frame(parent_control, 'callback completed')
-                   assert_hup_state(pid, label, mask, once ? :default : :catch, pending: false)
+                   observed = checkpoint_mask(parent_control, 'callback completed')
+                   assert_hup_state(pid, label, observed, mask, once ? :default : :catch, pending: false)
                    if info && !once
                      # The first delivery is acknowledged before sending another
                      # ordinary signal, which could otherwise coalesce with it.
                      Process.kill('HUP', pid)
                      parent_control.write('x')
-                     read_frame(parent_control, 'callback completed')
-                     assert_hup_state(pid, label, mask, :catch, pending: false)
+                     observed = checkpoint_mask(parent_control, 'callback completed')
+                     assert_hup_state(pid, label, observed, mask, :catch, pending: false)
                    end
                    if second_hup
                      Process.kill('HUP', pid) # Child stays at the checkpoint with SIGHUP unblocked.
@@ -419,6 +433,11 @@ if brick
   # generates the HUP that the caller will unmask after runTerminal.
   check_case(:lose_output_during_reset, true, command + ['--defer-hup'], controller: :output)
   check_case(:lose_input_during_restore, true, command + ['--defer-hup'], controller: :input)
+
+  # The announced mask must survive a different live mask at the same marker.
+  check_case(:early_controlling_hup, true,
+             ['env', '--default-signal=HUP,INT', '--block-signal=HUP', *command, '--checkpoint-window-hup'],
+             controller: :input, inherited: :blocked)
 
   # GNU env sets the policy before exec. All new RTS threads inherit the mask.
   policies = {

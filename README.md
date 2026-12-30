@@ -996,6 +996,32 @@ The second-signal controls used the initially unblocked cases. At verification
 SEC/EDGAR `6cdc601` and Ollama `afde742` pinned kit `00f2caa`.
 [Native caller](brick/test/hup-action-mask.c) · [Cleanup checkpoints](brick/test/PasteProbe.hs) · [PTY assertions](test/terminal-loss.rb)
 
+### Observing the caller thread’s signal mask
+
+On Linux 6.12.122 with GHC 9.10.3, the Ollama replay at `7cbd28b`
+reproduced a failure in the `d833140` supervisor. Controlling stdin closed
+first. At the second-master-closed checkpoint the supervisor read
+`SigBlk=0x802` (SIGINT and SIGUSR2) from the caller’s `/proc/<pid>/status`.
+The original mask was `0x800` (SIGUSR2). Brick had already returned.
+
+In a failing replay, a monotonic-clock trace of `sigprocmask` on the process
+leader placed the supervisor’s read entirely inside a 474 µs interval.
+GHC’s `GarbageCollect` called `blockUserSignals` to add SIGINT, then
+`unblockUserSignals` to restore `0x800`. Ten further reads at the same
+held checkpoint all saw `0x800`. Waiting for a marker synchronizes the
+test protocol, but the RTS can run between that marker and the acknowledgement.
+
+The Linux probe now calls `getSignalMask` on the caller thread and sends the
+complete mask with its checkpoint marker. The supervisor compares that
+snapshot with the pre-takeover snapshot. It still checks kernel disposition,
+pending HUP, callback records and child wait status independently.
+Run `bash brick/test/paste.sh` for the regression. One case deliberately
+holds SIGINT blocked during acknowledgement, after recording its checkpoint
+mask. A separate negative-control run blocked SIGINT before the snapshot
+and the supervisor rejected the changed mask. At verification the SEC/EDGAR
+and Ollama demos both pinned `d833140`.
+[Checkpoint fixture](brick/test/PasteProbe.hs) · [Supervisor](test/terminal-loss.rb)
+
 ### Player read EIO on input-only disconnect
 
 On Linux 6.12 with Node 24, the player sometimes printed `read EIO` and exited

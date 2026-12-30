@@ -20,7 +20,7 @@ import System.Posix.IO (fdToHandle)
 import System.Posix.Process (executeFile)
 import System.Posix.Signals (Handler(Catch, CatchOnce, CatchInfo, CatchInfoOnce, Default, Ignore), SignalInfo(..),
                             SignalSpecificInfo(..), addSignal, blockSignals, emptySignalSet,
-                            getSignalMask, inSignalSet, installHandler, setSignalMask, sigHUP, sigTERM, sigUSR1, unblockSignals)
+                            getSignalMask, inSignalSet, installHandler, setSignalMask, sigHUP, sigINT, sigTERM, sigUSR1, unblockSignals)
 #endif
 import TUI.Mockup.Brick
 
@@ -56,6 +56,7 @@ main = do
         _ -> fail "caller's SIGHUP disposition changed"
     ["--inspect-hup"] -> observeCaller run (const (pure ()))
     ["--inspect-scoped-hup"] -> observeCaller scoped (const (pure ()))
+    ["--checkpoint-window-hup"] -> observeCallerWith maskedCheckpoint scoped (const (pure ()))
     ["--late-hup"] -> run `finally` waitForControllingClose
     ["--custom-hup"] -> observeCustomCaller Catch run
     ["--custom-scoped-hup"] -> observeCustomCaller Catch scoped
@@ -98,22 +99,41 @@ main = do
       | otherwise = draw size state
 
 #ifdef linux_HOST_OS
--- The supervisor reads the kernel's signal state while the bound main thread
--- is at each checkpoint. fd 3 stays live across both real PTY closes.
+-- Snapshot on the caller thread before announcing the marker. While the
+-- supervisor reads the marker, the RTS may already be running GC on this
+-- OS thread with user signals temporarily blocked.
 checkpoint :: Handle -> String -> IO ()
-checkpoint control marker = do
-  hPutStrLn control marker
-  hFlush control
-  ack <- hGetChar control
-  unless (ack == 'x') (fail ("missing acknowledgement for " ++ marker))
+checkpoint = checkpointWith id
+
+checkpointWith :: (IO () -> IO ()) -> Handle -> String -> IO ()
+checkpointWith duringReport control marker = do
+  snapshot <- getSignalMask
+  let bits = sum [2 ^ (sig - 1) | sig <- [1 .. signalLimit - 1], inSignalSet sig snapshot] :: Integer
+  duringReport $ do
+    hPutStrLn control (show bits ++ " " ++ marker)
+    hFlush control
+    ack <- hGetChar control
+    unless (ack == 'x') (fail ("missing acknowledgement for " ++ marker))
+
+-- Hold SIGINT blocked through the acknowledgement to exercise the sampling
+-- window without depending on GC timing.
+maskedCheckpoint :: Handle -> String -> IO ()
+maskedCheckpoint control "second master closed" = do
+  original <- getSignalMask
+  checkpointWith (bracket_ (blockSignals (addSignal sigINT emptySignalSet)) (setSignalMask original))
+    control "second master closed"
+maskedCheckpoint control marker = checkpoint control marker
 
 observeCaller :: IO () -> (Handle -> IO ()) -> IO ()
-observeCaller action afterClose = do
+observeCaller = observeCallerWith checkpoint
+
+observeCallerWith :: (Handle -> String -> IO ()) -> IO () -> (Handle -> IO ()) -> IO ()
+observeCallerWith report action afterClose = do
   control <- fdToHandle 3
-  checkpoint control "before takeover"
+  report control "before takeover"
   action `finally` do
-    checkpoint control "caller cleanup pending"
-    checkpoint control "second master closed"
+    report control "caller cleanup pending"
+    report control "second master closed"
     afterClose control
     hClose control
     hPutStrLn stderr "caller cleanup finished"
