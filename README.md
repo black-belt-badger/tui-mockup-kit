@@ -88,6 +88,19 @@ Both `Bindings.hs` modules read ordered `Bind key action` values and call `bindE
 
 Retain the existing `BindingOf`, physical key spelling, `bindEvent`, manifest vocabulary, serializer and player preflight as the shared API. For example, both demos normalize Esc to physical `escape`; the filing chart expects event `escape` and the replay chart expects `esc`. A generic scene builder would need callbacks for enumeration, allowed bindings, event names, payloads, paste policy and views. The small list traversals are clearer at the point where each model makes those decisions. [Filing projection](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/630f90642920dc3b0f0e551da3ecf23f2e425a1d/design/Bindings.hs) · [Replay projection](https://github.com/black-belt-badger/ollama-brick-demo/blob/34f574bb902183fa45a2f2c6a086319474933935/design/Bindings.hs)
 
+### Compiling interactions into SCXML and guides
+
+Each demo’s `Interaction.hs` projects its Haskell bindings twice. The chart compiler uses actions to choose targets, guards and ordered effects. The guide uses bindings and fixture data to describe tasks. A guide can group several states, explain an outcome, or include reference data that a transition alone cannot supply.
+
+| Projection | SEC/EDGAR | Ollama |
+| --- | --- | --- |
+| Chart structure | Nested Browse and Find states, row-specific navigation, shallow history, guarded text entry and exact matches before a miss fallback. | Flat route/page states. Local skips cloud approval. Ordered effects build replies and distinguish attempts from distinct endings. |
+| Reader guide | One key/effect row per binding in Browse and Find, plus a table derived from the same first-match list as Submit. | Several key/hint pairs in each of five screen groups, plus prose about partial replies, endings and reset. |
+
+Keep both interaction compilers local. The kit owns `document`, state/final elements, `datum`, `assign` and `transition`, including XML attribute escaping, ordered guard conjunction and the encoding of internal scope. The caller chooses expressions, scope, transition order and effect order. On the guide side, `bindingHints` pairs formatted keys with consumer descriptions in binding order; `codeSpan` and `table` handle Markdown delimiters and pipe escaping.
+
+The residual shared markup consists mostly of data-model wrappers, closing tags and indentation. A new state-machine builder would still need both demos’ target and effect logic. History and entry/exit handling occur only in the filing compiler, and the two guides require different row groupings. Keep the existing API. Revisit a small XML helper if another consumer needs the same construct. [Filing interaction compiler](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/20ff57fb9ecc6f7a602dc6bebc60d50d18fcdd2e/design/Interaction.hs) · [Replay interaction compiler](https://github.com/black-belt-badger/ollama-brick-demo/blob/91ccd7f24f3fb8759e31f1905622fc6fca9f38a9/design/Interaction.hs)
+
 ## Installing and launching a demo
 
 The kit's `cli/` directory owns the Bash launcher, the pinned TUI Studio revision and build steps, and the cross-demo terminal test harness. The demos expose the same three reader commands.
