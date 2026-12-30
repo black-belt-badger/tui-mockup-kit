@@ -135,8 +135,9 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
   end
 
   custom = %i[custom blocked_custom].include?(inherited)
-  once = %w[--once-hup --once-scoped-hup].include?(command.last)
-  info = %w[--info-hup --info-scoped-hup].include?(command.last)
+  info_once = %w[--info-once-hup --info-once-scoped-hup].include?(command.last)
+  once = info_once || %w[--once-hup --once-scoped-hup].include?(command.last)
+  info = info_once || %w[--info-hup --info-scoped-hup].include?(command.last)
   if inherited
     read_frame(parent_control, 'before takeover')
     mask, disposition, pending = hup_state(pid)
@@ -241,7 +242,7 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
                  if custom
                    read_frame(parent_control, 'callback completed')
                    assert_hup_state(pid, label, mask, once ? :default : :catch, pending: false)
-                   if info
+                   if info && !once
                      # The first delivery is acknowledged before sending another
                      # ordinary signal, which could otherwise coalesce with it.
                      Process.kill('HUP', pid)
@@ -287,8 +288,15 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
   pid = nil
   errors.rewind
   diagnostic = errors.read
+  callback_record = if info
+                      "CatchInfo #{Signal.list.fetch('HUP')} 0 NoSignalSpecificInfo\n"
+                    elsif custom
+                      "caller handled SIGHUP\n"
+                    else
+                      ''
+                    end
   if second_hup
-    unless status.signaled? && status.termsig == Signal.list.fetch('HUP') && diagnostic == "caller handled SIGHUP\n"
+    unless status.signaled? && status.termsig == Signal.list.fetch('HUP') && diagnostic == callback_record
       raise "#{label}: second HUP expected signal termination after one callback, got #{status.inspect}: #{diagnostic}"
     end
     puts "PASS Brick #{label} (second HUP terminated by signal)"
@@ -313,12 +321,8 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
   if command.include?('--defer-hup') && display.closed?
     raise "missing caller cleanup or unexpected stderr: #{diagnostic}" unless diagnostic == "caller unmasked SIGHUP\n"
   elsif caller_gate
-    callbacks = if info
-                  "CatchInfo #{Signal.list.fetch('HUP')} 0 NoSignalSpecificInfo\n" * 2
-                elsif custom
-                  "caller handled SIGHUP\n"
-                end
-    expected_log = "#{callbacks}caller cleanup finished\n"
+    callback_count = info && !once ? 2 : 1
+    expected_log = callback_record * callback_count + "caller cleanup finished\n"
     raise "#{label}: unexpected caller stderr: #{diagnostic}" unless diagnostic == expected_log
   elsif mode == :live_input_eio
     raise "missing read EIO diagnostic: #{diagnostic}" unless diagnostic.include?('fixture read EIO')
@@ -395,14 +399,15 @@ if brick
   }
   policies.each do |policy, options|
     probes = if %i[custom blocked_custom].include?(policy)
-               %w[--custom-hup --custom-scoped-hup --once-hup --once-scoped-hup --info-hup --info-scoped-hup]
+               %w[--custom-hup --custom-scoped-hup --once-hup --once-scoped-hup
+                  --info-hup --info-scoped-hup --info-once-hup --info-once-scoped-hup]
              else
                %w[--inspect-hup --inspect-scoped-hup]
              end
     %i[input output].product(%i[early_controlling_hup late_controlling_hup], probes).each do |controller, mode, probe|
       launch = ['env', *options, *command, probe]
       check_case(mode, true, launch, controller: controller, inherited: policy)
-      if probe == '--once-scoped-hup' && policy == :custom
+      if policy == :custom && %w[--once-scoped-hup --info-once-scoped-hup].include?(probe)
         check_case(mode, true, launch, controller: controller, inherited: policy, second_hup: true)
       end
     end

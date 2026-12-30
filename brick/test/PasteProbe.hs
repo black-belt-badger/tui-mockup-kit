@@ -14,7 +14,7 @@ import System.Environment (getExecutablePath)
 import System.IO (Handle, hClose, hFlush, hGetChar, hIsTerminalDevice, hPutStrLn, stderr, stdout)
 import System.Posix.IO (fdToHandle)
 import System.Posix.Process (executeFile)
-import System.Posix.Signals (Handler(Catch, CatchOnce, CatchInfo, Default, Ignore), SignalInfo(..),
+import System.Posix.Signals (Handler(Catch, CatchOnce, CatchInfo, CatchInfoOnce, Default, Ignore), SignalInfo(..),
                             SignalSpecificInfo(..), addSignal, blockSignals, emptySignalSet,
                             getSignalMask, inSignalSet, installHandler, setSignalMask, sigHUP, unblockSignals)
 #endif
@@ -57,8 +57,10 @@ main = do
     ["--custom-scoped-hup"] -> observeCustomCaller Catch scoped
     ["--once-hup"] -> observeCustomCaller CatchOnce run
     ["--once-scoped-hup"] -> observeCustomCaller CatchOnce scoped
-    ["--info-hup"] -> observeInfoCaller run
-    ["--info-scoped-hup"] -> observeInfoCaller scoped
+    ["--info-hup"] -> observeInfoCaller 2 CatchInfo run
+    ["--info-scoped-hup"] -> observeInfoCaller 2 CatchInfo scoped
+    ["--info-once-hup"] -> observeInfoCaller 1 CatchInfoOnce run
+    ["--info-once-scoped-hup"] -> observeInfoCaller 1 CatchInfoOnce scoped
     ["--scoped-hup"] -> scoped `finally` do
       -- This caller continues after the session and chooses its own policy.
       previous <- installHandler sigHUP Ignore Nothing
@@ -111,8 +113,8 @@ observeCustomCaller makeHandler = observeDeliveries 1 $ \ack ->
   makeHandler (hPutStrLn stderr "caller handled SIGHUP" >> ack)
 
 -- Emit the fields provided by unix. The probe receives no expected origin.
-observeInfoCaller :: IO () -> IO ()
-observeInfoCaller = observeDeliveries 2 $ \ack -> CatchInfo $ \info -> do
+observeInfoCaller :: Int -> ((SignalInfo -> IO ()) -> Handler) -> IO () -> IO ()
+observeInfoCaller count makeHandler = observeDeliveries count $ \ack -> makeHandler $ \info -> do
   let Errno err = siginfoError info
       specific = case siginfoSpecific info of
         NoSignalSpecificInfo -> "NoSignalSpecificInfo"

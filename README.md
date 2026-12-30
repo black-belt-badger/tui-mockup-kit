@@ -854,6 +854,34 @@ orders with either PTY controlling. At verification SEC/EDGAR `4a93aca` and
 Ollama `4e7d8de` both pinned kit `7e747c9`.
 [Haskell caller](brick/test/PasteProbe.hs) · [PTY assertions](test/terminal-loss.rb)
 
+### CatchInfoOnce on terminal disconnect
+
+`runTerminalSession` restores the caller's `CatchInfoOnce` handler and
+thread signal mask before the caller's outer `finally` begins. The probe
+compares **separate one-shot sessions** to see which signal uses the
+callback's single delivery. Either stdin or stdout can be the controlling PTY.
+
+| First master closed | Signal received by the restored callback | Linux signal trace |
+|---|---|---|
+| Controlling PTY | Brick consumed the kernel HUP. The supervisor sent a fresh HUP in caller cleanup. | `SI_USER`, with the supervisor's PID |
+| Other PTY | The controlling master closed during caller cleanup, delivering the kernel HUP. | `SI_KERNEL` |
+
+Both callbacks reported `siginfoSignal=1`, `siginfoError=0` and
+`siginfoSpecific=NoSignalSpecificInfo` with GHC 9.10.3 and `unix-2.8.7.0`.
+Four scoped `strace -f` runs confirmed the native source, the recorded payload
+and the parent's normal exit status. With SIGHUP initially blocked, a late
+kernel hangup stayed pending until the caller unblocked it.
+
+Run `bash brick/test/paste.sh` on Linux. On Linux 6.12.122, 320 disconnect
+trials covered both runners, both close orders, both controlling endpoints
+and both starting HUP masks, repeated 20 times. Every child recorded one
+payload, returned to the default disposition with its original signal mask,
+and exited normally with 129. In 80 separate scoped controls, a second
+unblocked HUP after the reset terminated the child by signal with exactly
+one payload on record. At verification SEC/EDGAR `2fd61f2` and Ollama
+`0974e58` pinned kit `21e8613`.
+[Haskell caller](brick/test/PasteProbe.hs) · [PTY assertions](test/terminal-loss.rb)
+
 ### Player read EIO on input-only disconnect
 
 On Linux 6.12 with Node 24, the player sometimes printed `read EIO` and exited
