@@ -66,3 +66,6 @@ for fault in input redraw resize; do
   grep -Fq "$diagnostic" "$stderr"
   echo "PASS Brick $fault failure after live input: diagnostic, status 1 and tty restored"
 done
+
+terminal_check_signals '0 paste(s) []' "$terminal_test_dir/probe"
+if [[ $(uname -s) == Linux ]]; then ruby test/terminal-loss.rb "$terminal_test_dir/probe"; fi

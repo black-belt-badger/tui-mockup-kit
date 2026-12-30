@@ -36,3 +36,6 @@ for fault in dispatch redraw resize decode; do
   grep -Fq "$diagnostic" "$err"
   echo "PASS player $fault failure after live input: diagnostic, status 1 and tty restored"
 done
+
+terminal_check_signals 'Ready for input' node "$kit/player/terminal.mjs" "$fixture/bindings.json"
+if [[ $(uname -s) == Linux ]]; then ruby "$kit/test/terminal-loss.rb"; fi

@@ -103,3 +103,20 @@ terminal_check_takeover() {
     return 1
   fi
 }
+
+# Signal the runner's PID while leaving the supervising shell and emulator
+# alive to check the actual cursor, screen, paste and termios state.
+terminal_check_signals() {
+  local ready=$1 signal code pidfile="$terminal_test_dir/runner.pid"
+  shift
+  for signal in HUP TERM; do
+    case $signal in HUP) code=129 ;; TERM) code=143 ;; esac
+    start_terminal "signal-$signal" 100 24 bash -c \
+      'echo "$$" > "$1"; shift; exec "$@"' runner "$pidfile" "$@"
+    terminal_wait_for "$ready" || return 1
+    terminal_check_takeover || return 1
+    kill -s "$signal" "$(cat "$pidfile")" || return 1
+    terminal_wait_for_exit "$code" || return 1
+    echo "PASS attached SIG$signal restores the tty (exit $code)"
+  done
+}

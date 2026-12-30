@@ -9,7 +9,7 @@ author: Marek Dudek
 maintainer: Marek Dudek
 category: User Interfaces
 build-type: Simple
-extra-source-files: README.md, package.json, cli/play, cli/*.sh, test/*.sh, player/*.mjs, test/*.mjs, test/runtime/*.mjs, test/runtime/*.json, test/runtime/*.yaml, test/runtime/*.scxml, stack.yaml, stack.yaml.lock
+extra-source-files: README.md, package.json, cli/play, cli/*.sh, test/*.sh, test/terminal-loss.rb, player/*.mjs, test/*.mjs, test/runtime/*.mjs, test/runtime/*.json, test/runtime/*.yaml, test/runtime/*.scxml, stack.yaml, stack.yaml.lock
 
 library
   exposed-modules: TUI.Mockup.Binding, TUI.Mockup.Guide, TUI.Mockup.Manifest, TUI.Mockup.SCXML, TUI.Mockup.Studio

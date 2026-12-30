@@ -1,5 +1,6 @@
 import { emitKeypressEvents } from 'node:readline';
 import { stdin, stdout } from 'node:process';
+import { isatty } from 'node:tty';
 import { loadPlayer, displayLines } from './preview.mjs';
 
 const [file, ...flags] = process.argv.slice(2);
@@ -34,14 +35,14 @@ function close(code = 0, error) {
   stdin.removeListener('keypress', onKey);
   stdout.removeListener('resize', resize);
   stdin.pause();
+  process.exitCode = code;
   try {
-    if (stdin.isRaw !== originalRaw) stdin.setRawMode(originalRaw);
+    if (isatty(stdin.fd) && stdin.isRaw !== originalRaw) stdin.setRawMode(originalRaw);
   } finally {
-    if (screenRequested && !stdout.destroyed) stdout.write('\x1b[0m\x1b[?2004l\x1b[?25h\x1b[?1049l');
+    if (screenRequested && isatty(stdout.fd) && !stdout.destroyed) stdout.write('\x1b[0m\x1b[?2004l\x1b[?25h\x1b[?1049l');
     session.dispose();
   }
   if (error) console.error(error);
-  process.exitCode = code;
 }
 
 function draw(clear = false) {
@@ -90,9 +91,15 @@ function handleKey(text, key) {
 for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
   process.once(signal, () => close(code));
 }
-stdout.on('error', error => close(1, error));
-stdin.once('end', () => close());
-stdin.once('error', error => close(1, error));
+// A foreground hangup can deliver EOF before the queued SIGHUP callback.
+// stdin.isTTY describes startup. isatty(fd) checks the current device.
+stdin.once('end', () => close(isatty(stdin.fd) ? 0 : 129));
+function streamError(error) {
+  if (isatty(stdin.fd)) close(1, error);
+  else close(129);
+}
+stdin.once('error', streamError);
+stdout.on('error', streamError);
 try {
   stdin.setRawMode(true);
   emitKeypressEvents(stdin, { escapeCodeTimeout: 75 });

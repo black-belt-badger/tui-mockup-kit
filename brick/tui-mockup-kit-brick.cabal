@@ -13,6 +13,10 @@ extra-source-files: test/PasteProbe.hs, test/paste.sh
 
 library
   exposed-modules: TUI.Mockup.Brick
+  other-modules: TUI.Mockup.Brick.Lifetime
+  if !os(windows)
+    build-depends: unix
+    c-sources: cbits/input_hangup.c
   hs-source-dirs: src
   build-depends:
       base >= 4.20 && < 4.21

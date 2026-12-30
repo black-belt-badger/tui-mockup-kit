@@ -557,3 +557,44 @@ All four player and three native fatal probes passed. Local CI regenerated
 the four artifacts byte for byte in each demo. The six filing and nine replay
 route/ending scenarios passed in Brick at three sizes, in color and monochrome.
 [Filing miss](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/9406cb9fc6f9496a43e8ed32724015f9376bf68a/docs/binding-manifest.md#find-misses-and-runtime-exceptions) · [Incomplete replay](https://github.com/black-belt-badger/ollama-brick-demo/blob/1a1484d297a456df7e0066927a67de8e6497e316/docs/binding-manifest.md#incomplete-replay-and-runtime-exceptions)
+
+## EOF, SIGHUP and SIGTERM after takeover
+
+A supervisor can signal a process while its terminal still works. Closing the
+last PTY master is different: the slave loses its peer, the kernel can send the
+foreground group SIGHUP and SIGCONT, and input can end before a signal handler
+runs. These are the observed outcomes on Linux after a first frame and a key.
+
+| Trigger | Common player | Brick runner | Observable restoration |
+|---|---|---|---|
+| SIGHUP with a live tty | Exits 129 | Exits 129 | Original termios, main screen, visible cursor and ordinary paste |
+| SIGTERM with a live tty | Exits 143 | Exits 143 | Same four checks |
+| Zero-byte read on a live tty | stdin ends, exits 0 | Vty emits no EOF event. A subsequent key works and ordinary quit exits 0 | The tty remains available for restoration on exit |
+| Only the input PTY master closes, no signal | Exits 129 | Exits 129 | The surviving output receives the screen, cursor and paste resets. The vanished input cannot be restored |
+| Shared input/output master closes | Exits 129 | Exits 129 | An independent parent can verify the exit. There is no surviving display or termios snapshot |
+
+Ctrl+D during raw input is a byte. To exercise a genuine zero-byte read while
+keeping the terminal attached, the test supervisor enables canonical input and
+sends VEOF on an empty line. For physical disconnect it closes the actual
+master, both with and without a controlling terminal. It checks the child's
+wait status directly and bounds the wait.
+
+The player handles signals and stream end in its existing close path. A fresh
+`isatty` check distinguishes an attached EOF from a disconnected input descriptor.
+The POSIX Brick runner sends signals and input hangup into Brick's event channel.
+A blocking `poll` watches hangup without reading keys, and a pipe wakes it on
+ordinary exit. Vty 6.4 shuts down input before releasing output. If restoring a
+disconnected input fails, the runner releases a surviving display separately.
+On a foreground disconnect, vty-unix 0.2's SIGCONT handler can also write a
+`setTerminalAttributes` diagnostic to a surviving stderr. The parent still
+observes 129. The POSIX signal path has no Windows counterpart in this suite.
+[Player](player/terminal.mjs) · [Brick lifetime](brick/src/TUI/Mockup/Brick/Lifetime.hs)
+
+The kit owns the [Linux PTY fixture](test/terminal-loss.rb) and the [attached
+tmux check](test/tmux.sh). Run `bash test/player-runtime.sh` with the player's
+dependencies installed and `bash brick/test/paste.sh` for the native probe.
+The Linux fixture uses Ruby's standard library, `stty` and `ps`.
+tmux checks emulator state and pastes into the returned shell. The split-PTY
+fixture checks the reset bytes on the output wire. Filing selection, Find
+drafts, replay routes and endings remain in their demo suites. Neither demo
+defines an application action for terminal loss.
