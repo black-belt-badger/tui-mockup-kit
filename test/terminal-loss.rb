@@ -84,14 +84,14 @@ def hup_state(pid)
 end
 
 def assert_hup_state(pid, label, mask, disposition, pending: nil)
-  observed = hup_state(pid)
-  expected = [mask, disposition]
-  expected << pending unless pending.nil?
-  return if observed.take(expected.size) == expected
-  raise "#{label}: SIGHUP state #{observed}, expected #{expected}"
+  observed_mask, observed_handler, observed_pending = hup_state(pid)
+  return if observed_mask == mask && Array(disposition).include?(observed_handler) &&
+            (pending.nil? || observed_pending == pending)
+  raise "#{label}: SIGHUP mask/handler/pending #{[observed_mask, observed_handler, observed_pending]}, " \
+        "expected mask #{mask}, handler #{disposition}, pending #{pending.inspect}"
 end
 
-def check_case(mode, brick, command, controller: nil, inherited: nil)
+def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup: false)
   both = %i[input_first output_first concurrent].include?(mode)
   input, slave = PTY.open
   reset_write = mode == :lose_output_during_reset
@@ -135,6 +135,7 @@ def check_case(mode, brick, command, controller: nil, inherited: nil)
   end
 
   custom = %i[custom blocked_custom].include?(inherited)
+  once = %w[--once-hup --once-scoped-hup].include?(command.last)
   if inherited
     read_frame(parent_control, 'before takeover')
     mask, disposition, pending = hup_state(pid)
@@ -225,7 +226,10 @@ def check_case(mode, brick, command, controller: nil, inherited: nil)
                              # An unblocked caller callback can still be in flight.
                              false
                            end
-                 assert_hup_state(pid, label, mask, returned, pending: pending)
+                 # An unblocked CatchOnce may already have reset to default.
+                 # Sample its final disposition after the callback acknowledges delivery.
+                 possible_handlers = once && late && !blocked ? [:catch, :default] : returned
+                 assert_hup_state(pid, label, mask, possible_handlers, pending: pending)
                  if custom && (!late || blocked) && !File.binread(errors.path).empty?
                    raise "#{label}: unexpected caller delivery before unblocking or fresh HUP"
                  end
@@ -233,6 +237,15 @@ def check_case(mode, brick, command, controller: nil, inherited: nil)
                  # to identify the restored callback. A late close supplies its own.
                  Process.kill('HUP', pid) if custom && !late
                  parent_control.write('x')
+                 if custom
+                   read_frame(parent_control, 'callback completed')
+                   assert_hup_state(pid, label, mask, once ? :default : :catch, pending: false)
+                   if second_hup
+                     Process.kill('HUP', pid) # Child stays at the checkpoint with SIGHUP unblocked.
+                   else
+                     parent_control.write('x')
+                   end
+                 end
                end
                129
              when :input_first
@@ -265,6 +278,13 @@ def check_case(mode, brick, command, controller: nil, inherited: nil)
   pid = nil
   errors.rewind
   diagnostic = errors.read
+  if second_hup
+    unless status.signaled? && status.termsig == Signal.list.fetch('HUP') && diagnostic == "caller handled SIGHUP\n"
+      raise "#{label}: second HUP expected signal termination after one callback, got #{status.inspect}: #{diagnostic}"
+    end
+    puts "PASS Brick #{label} (second HUP terminated by signal)"
+    return
+  end
   unless status.exited? && status.exitstatus == expected
     raise "#{label}: expected normal exit #{expected}, got #{status.inspect}: #{diagnostic}"
   end
@@ -361,12 +381,16 @@ if brick
   }
   policies.each do |policy, options|
     probes = if %i[custom blocked_custom].include?(policy)
-               %w[--custom-hup --custom-scoped-hup]
+               %w[--custom-hup --custom-scoped-hup --once-hup --once-scoped-hup]
              else
                %w[--inspect-hup --inspect-scoped-hup]
              end
     %i[input output].product(%i[early_controlling_hup late_controlling_hup], probes).each do |controller, mode, probe|
-      check_case(mode, true, ['env', *options, *command, probe], controller: controller, inherited: policy)
+      launch = ['env', *options, *command, probe]
+      check_case(mode, true, launch, controller: controller, inherited: policy)
+      if probe == '--once-scoped-hup' && policy == :custom
+        check_case(mode, true, launch, controller: controller, inherited: policy, second_hup: true)
+      end
     end
   end
 end

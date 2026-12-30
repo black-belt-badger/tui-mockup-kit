@@ -13,7 +13,7 @@ import System.Environment (getExecutablePath)
 import System.IO (Handle, hClose, hFlush, hGetChar, hIsTerminalDevice, hPutStrLn, stderr, stdout)
 import System.Posix.IO (fdToHandle)
 import System.Posix.Process (executeFile)
-import System.Posix.Signals (Handler(Catch, Default, Ignore), addSignal, blockSignals, emptySignalSet,
+import System.Posix.Signals (Handler(Catch, CatchOnce, Default, Ignore), addSignal, blockSignals, emptySignalSet,
                             getSignalMask, inSignalSet, installHandler, setSignalMask, sigHUP, unblockSignals)
 #endif
 import TUI.Mockup.Brick
@@ -29,6 +29,7 @@ main = do
   let initial = (0 :: Int, Bytes.empty, ' ')
       run = runTerminal probe initial
 #ifdef linux_HOST_OS
+      scoped = runTerminalSession probe initial
       hup = addSignal sigHUP emptySignalSet
   case args of
     -- exec makes every new RTS thread inherit the blocked mask. The parent
@@ -47,12 +48,14 @@ main = do
           outputLive <- hIsTerminalDevice stdout
           hPutStrLn (if outputLive then stdout else stderr) "caller unmasked SIGHUP"
         _ -> fail "caller's SIGHUP disposition changed"
-    ["--inspect-hup"] -> observeCaller run (pure ())
-    ["--inspect-scoped-hup"] -> observeCaller (runTerminalSession probe initial) (pure ())
+    ["--inspect-hup"] -> observeCaller run (const (pure ()))
+    ["--inspect-scoped-hup"] -> observeCaller scoped (const (pure ()))
     ["--late-hup"] -> run `finally` waitForControllingClose
-    ["--custom-hup"] -> observeCustomCaller run
-    ["--custom-scoped-hup"] -> observeCustomCaller (runTerminalSession probe initial)
-    ["--scoped-hup"] -> runTerminalSession probe initial `finally` do
+    ["--custom-hup"] -> observeCustomCaller Catch run
+    ["--custom-scoped-hup"] -> observeCustomCaller Catch scoped
+    ["--once-hup"] -> observeCustomCaller CatchOnce run
+    ["--once-scoped-hup"] -> observeCustomCaller CatchOnce scoped
+    ["--scoped-hup"] -> scoped `finally` do
       -- This caller continues after the session and chooses its own policy.
       previous <- installHandler sigHUP Ignore Nothing
       case previous of
@@ -86,30 +89,31 @@ checkpoint control marker = do
   ack <- hGetChar control
   unless (ack == 'x') (fail ("missing acknowledgement for " ++ marker))
 
-observeCaller :: IO () -> IO () -> IO ()
+observeCaller :: IO () -> (Handle -> IO ()) -> IO ()
 observeCaller action afterClose = do
   control <- fdToHandle 3
   checkpoint control "before takeover"
   action `finally` do
     checkpoint control "caller cleanup pending"
     checkpoint control "second master closed"
-    afterClose
+    afterClose control
     hClose control
     hPutStrLn stderr "caller cleanup finished"
 
 -- A caught bit in /proc cannot identify a Haskell callback. Require delivery
 -- to this closure after the caller has regained control of the signal.
-observeCustomCaller :: IO () -> IO ()
-observeCustomCaller action = do
+observeCustomCaller :: (IO () -> Handler) -> IO () -> IO ()
+observeCustomCaller makeHandler action = do
   arrived <- newEmptyMVar
-  let handler = Catch (hPutStrLn stderr "caller handled SIGHUP" >> putMVar arrived ())
+  let handler = makeHandler (hPutStrLn stderr "caller handled SIGHUP" >> putMVar arrived ())
   _ <- installHandler sigHUP handler Nothing
-  observeCaller action $ do
+  observeCaller action $ \control -> do
     original <- getSignalMask
     if inSignalSet sigHUP original
       then bracket_ (unblockSignals (addSignal sigHUP emptySignalSet)) (setSignalMask original)
              (takeMVar arrived)
       else takeMVar arrived
+    checkpoint control "callback completed"
 
 waitForControllingClose :: IO ()
 waitForControllingClose = do

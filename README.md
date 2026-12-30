@@ -794,6 +794,32 @@ all 16 combinations passed 20 repetitions each (320 normal exits).
 At verification, SEC/EDGAR `319dfdd` and Ollama `108da88` both pinned
 kit `ea7f8b9`. [PTY supervisor](test/terminal-loss.rb) · [Haskell caller](brick/test/PasteProbe.hs)
 
+### One-shot SIGHUP with CatchOnce
+
+Both `runTerminalSession` and `runTerminal` restore a caller-installed
+`CatchOnce` and the caller thread's full signal mask by the time the caller's
+outer `finally` begins. The controlling terminal can be stdin or stdout.
+
+| First PTY to close | What uses the caller's one delivery? |
+|---|---|
+| Controlling PTY | Brick handles the kernel HUP. The caller enters cleanup with its handler still armed and no HUP pending. A fresh HUP in cleanup invokes the callback once. |
+| Other PTY | The controlling master closes during caller cleanup. That kernel HUP invokes the callback once. With HUP blocked, it stays pending until the caller unblocks it. |
+
+After the callback acknowledged delivery, the parent observed the default
+SIGHUP disposition, the original mask and no pending HUP. On Linux 6.12.122,
+all 320 disconnect trials exited normally with 129 within the eight-second
+wait deadline. This covers both runners, both controlling endpoints, both
+close orders and both starting HUP masks, repeated 20 times.
+
+In 80 separate scoped-runner controls, the supervisor sent a second unblocked
+SIGHUP after observing the reset to default. Each child then died by SIGHUP
+with exactly one callback marker. Checking the raw parent wait status matters
+because shells can report 129 for both outcomes.
+
+Run `bash brick/test/paste.sh` on Linux. SEC/EDGAR `33c1681` and Ollama
+`d5db5bd` pinned kit `bd38204` at verification.
+[Haskell caller](brick/test/PasteProbe.hs) · [PTY assertions](test/terminal-loss.rb)
+
 ### Player read EIO on input-only disconnect
 
 On Linux 6.12 with Node 24, the player sometimes printed `read EIO` and exited
