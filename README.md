@@ -270,3 +270,24 @@ the same Tokyo Night base colors and assign their own semantic roles.
 
 The render trees, key maps and terminal comparison tests stay with their demos.
 [First filing adapter](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/9d49e205202edc6ae0fc5d024c2dc52efcf4ff64/app/FilingApp.hs) · [First replay adapter](https://github.com/black-belt-badger/ollama-brick-demo/blob/fe775e18cba2fac3cffa072b30e17eacc4c9cf0c/app/ReplayApp.hs)
+
+### Verified native consumers
+
+Both demos pin kit commit `7021dde5b549722432a84b0e24463a9b2a2a9ade` in
+Stack and npm. The filing adapter went from 121 to 91 lines and the replay
+adapter from 101 to 77. The shared runner is 70 lines. Counts include module
+headers and blank lines. The extraction gives both apps one implementation
+of terminal setup, resize gating and exit.
+
+| Tested consumer | Terminal comparison against the generated reference |
+| --- | --- |
+| [SEC/EDGAR at 575952d](https://github.com/black-belt-badger/sec-edgar-brick-demo/commit/575952d16f5b733096f0772b317dc573a3c690e9) | `node mockup/brick-traces.mjs` passed all six filing scenarios at 40×10, 80×16 and 132×15. Paste filtered correctly in Find and resizing preserved the draft. |
+| [Ollama at ff9d71e](https://github.com/black-belt-badger/ollama-brick-demo/commit/ff9d71e9c3402db815bf204d55c2f3373322035d) | `node mockup/brick-replay.mjs` passed all nine route/ending combinations at 40×12, 80×16 and 132×20. Paste was ignored and resizing preserved the paused replay. |
+
+Both terminal comparisons passed again with `NO_COLOR=1`. Captured initial
+frames had styled cells in color mode and plain cells in monochrome. The
+tests also exercised normal quit and terminal restoration on Ctrl+C. Each
+demo passed `bash ci/verify.sh`, `npm --prefix mockup test` and cross-demo
+playback with its pinned kit installation. Both regenerated their four
+artifacts byte for byte. `stack test` in the kit built the optional package
+and passed the emitter suite.
