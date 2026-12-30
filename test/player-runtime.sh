@@ -39,3 +39,4 @@ done
 
 terminal_check_signals 'Ready for input' node "$kit/player/terminal.mjs" "$fixture/bindings.json"
 if [[ $(uname -s) == Linux ]]; then ruby "$kit/test/terminal-loss.rb"; fi
+terminal_check_job_control 'Ready for input' 'Input accepted' 'Input accepted' node "$kit/player/terminal.mjs" "$fixture/bindings.json"

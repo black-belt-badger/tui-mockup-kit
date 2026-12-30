@@ -11,7 +11,7 @@ import qualified Graphics.Vty as V
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode(..), die, exitWith)
 import System.IO (hIsTerminalDevice, stdin, stdout)
-import TUI.Mockup.Brick.Lifetime (withExitEvents, shutdownTerminal)
+import TUI.Mockup.Brick.Lifetime (Lifecycle(..), withLifecycleEvents, shutdownTerminal, supportsSuspend, stopProcess, saveInputMode)
 import TUI.Mockup.Binding (PhysicalKey(..))
 
 data Input = KeyPress V.Key | Paste ByteString
@@ -37,7 +37,7 @@ data Terminal s = Terminal
   , onInput :: Input -> s -> Maybe s -- ^ Return Nothing for a normal quit.
   }
 
-data Screen s = Screen { session :: s, bounds :: (Int, Int), exitStatus :: ExitCode }
+data Screen s = Screen { session :: s, bounds :: (Int, Int), outcome :: Lifecycle }
 
 -- | Width and height must both meet the requested size.
 fits :: (Int, Int) -> (Int, Int) -> Bool
@@ -60,11 +60,20 @@ runTerminal terminal initial = do
   unless (inputTTY && outputTTY && term /= Just "dumb") $
     die "Open the interactive demo in a terminal with ANSI support."
   mono <- maybe False (not . null) <$> lookupEnv "NO_COLOR"
-  withExitEvents $ \events -> do
-    (final, vty) <- customMainWithDefaultVty events (app mono) (Screen initial (0,0) ExitSuccess)
-    let status = exitStatus final
-    shutdownTerminal status vty
-    when (status /= ExitSuccess) (exitWith status)
+  withLifecycleEvents $ \events -> do
+    let run current = do
+          restoreMode <- saveInputMode
+          (final, vty) <- customMainWithDefaultVty events (app mono) (Screen current (0,0) (Exit ExitSuccess))
+          case outcome final of
+            Suspend -> do
+              V.shutdown vty
+              restoreMode
+              stopProcess
+              run (session final)
+            Exit status -> do
+              shutdownTerminal status vty
+              unless (status == ExitSuccess) (exitWith status)
+    run initial
   where
     app mono = App
       { appDraw = \s -> [draw s]
@@ -92,9 +101,14 @@ runTerminal terminal initial = do
             Nothing -> halt
             Just next -> put s { session = next }
       case event of
-        AppEvent status -> put s { exitStatus = status } >> halt
-        VtyEvent (V.EvResize w h) -> put s { bounds = (w,h) }
-        VtyEvent (V.EvKey (V.KChar 'c') [V.MCtrl]) -> put s { exitStatus = ExitFailure 130 } >> halt
+        AppEvent request -> put s { outcome = request } >> halt
+        VtyEvent (V.EvKey (V.KChar 'z') [V.MCtrl]) | supportsSuspend -> put s { outcome = Suspend } >> halt
+        VtyEvent (V.EvResize w h) -> do
+          -- Vty also delivers SIGCONT as a resize at the same dimensions.
+          -- Its diff cache may still describe cells another writer erased.
+          when (bounds s == (w,h)) (getVtyHandle >>= liftIO . V.refresh)
+          put s { bounds = (w,h) }
+        VtyEvent (V.EvKey (V.KChar 'c') [V.MCtrl]) -> put s { outcome = Exit (ExitFailure 130) } >> halt
         _ | not (ready s) -> pure ()
         VtyEvent (V.EvKey k []) -> dispatch (KeyPress k)
         VtyEvent (V.EvPaste bytes) -> dispatch (Paste bytes)

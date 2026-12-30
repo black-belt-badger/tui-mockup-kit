@@ -20,6 +20,7 @@ start_player() {
 
 start_terminal() {
   local width=$2 height=$3 wrapper
+  terminal_stops=0
   terminal_session=$1
   shift 3
   wrapper=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tty-run.sh
@@ -119,4 +120,62 @@ terminal_check_signals() {
     terminal_wait_for_exit "$code" || return 1
     echo "PASS attached SIG$signal restores the tty (exit $code)"
   done
+}
+
+# Use start_terminal SESSION COLS ROWS --job-control COMMAND... for these
+# helpers. The shell checks its own modes and uses fg to give the job the tty.
+terminal_suspend() {
+  local trigger=$1 pid
+  pid=$(cat "$terminal_tty_dir/pid") || return 1
+  case $trigger in
+    key) send_keys C-z ;;
+    signal) kill -TSTP "$pid" ;;
+    *) echo "Unknown suspend trigger $trigger" >&2; return 1 ;;
+  esac
+  terminal_wait_stopped "$pid"
+}
+
+terminal_wait_stopped() {
+  local pid=$1
+  terminal_stops=$((terminal_stops + 1))
+  terminal_wait_for "tty restored for stop [$terminal_stops]" || return 1
+  [[ $(ps -o stat= -p "$pid") == *T* ]] || { echo "Job $pid did not stop" >&2; return 1; }
+}
+
+terminal_foreground() { send_keys f g Enter; }
+
+# One live session through both stop paths. The first fg must repaint the
+# undersized guard; the second must redraw the previous state at a usable size.
+terminal_check_job_control() {
+  local first=$1 advanced=$2 after_paste=$3 tty
+  shift 3
+  start_terminal job-control 90 24 --job-control "$@"
+  terminal_wait_for "$first" || return 1
+  paste_text $'\032'
+  send_keys a
+  terminal_wait_for "$advanced" || return 1
+  # A bare SIGCONT must repair damaged cells even at the same dimensions.
+  tty=$(terminal_tmux display-message -p -t "$terminal_session" '#{pane_tty}') || return 1
+  printf '\033[2J\033[1;1Hscreen overwritten' > "$tty"
+  terminal_wait_for 'screen overwritten' || return 1
+  kill -CONT "$(cat "$terminal_tty_dir/pid")" || return 1
+  terminal_wait_for "$advanced" || return 1
+  terminal_suspend key || return 1
+  send_keys b g Enter
+  terminal_wait_stopped "$(cat "$terminal_tty_dir/pid")" || return 1
+  resize_preview 30 8
+  terminal_foreground
+  terminal_wait_for 'Ctrl+C exits' || return 1
+  terminal_check_takeover || return 1
+  terminal_suspend signal || return 1
+  resize_preview 90 24
+  terminal_foreground
+  terminal_wait_for "$advanced" || return 1
+  terminal_check_takeover || return 1
+  paste_text d
+  send_keys b
+  terminal_wait_for "$after_paste" || return 1
+  send_keys C-c
+  terminal_wait_for_exit 130 || return 1
+  echo 'PASS Ctrl+Z, external SIGTSTP, foreground redraw and exit'
 }

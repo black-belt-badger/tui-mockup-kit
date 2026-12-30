@@ -1,48 +1,80 @@
 {-# LANGUAGE CPP #-}
-module TUI.Mockup.Brick.Lifetime (withExitEvents, shutdownTerminal) where
+module TUI.Mockup.Brick.Lifetime (Lifecycle(..), withLifecycleEvents, stopProcess, supportsSuspend, saveInputMode, shutdownTerminal) where
 
 import Brick.BChan (BChan)
 import qualified Graphics.Vty as V
 import System.Exit (ExitCode(..))
 
 #ifndef mingw32_HOST_OS
-import Brick.BChan (newBChan, writeBChanNonBlocking)
-import Control.Concurrent (forkFinally, newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (bracket, bracket_, finally, throwIO)
-import Control.Monad (void, when)
+import Brick.BChan (newBChan, writeBChan)
+import Control.Concurrent (forkIO, killThread, newEmptyMVar, putMVar, takeMVar)
+import Control.Exception (bracket, finally)
+import Control.Monad (when)
 import Foreign.C.Error (throwErrnoIfMinus1Retry)
 import Foreign.C.Types (CInt(..))
-import System.Posix.IO (closeFd, createPipe, fdWrite)
+import System.Posix.IO (closeFd, createPipe, fdWrite, stdInput)
+import System.Posix.Process (getProcessGroupID)
+import System.Posix.Terminal (getTerminalProcessGroupID, getTerminalAttributes, setTerminalAttributes, TerminalState(Immediately))
 import System.Posix.Types (Fd(..))
 import System.IO (hIsTerminalDevice, stdin, stdout)
 import System.IO.Error (catchIOError)
-import System.Posix.Signals (Handler(Catch), installHandler, sigHUP, sigTERM)
+import System.Posix.Signals (Handler(Catch), installHandler, raiseSignal, sigHUP, sigSTOP, sigTERM, sigTSTP)
 
 foreign import ccall safe "mockup_wait_input_hangup" waitInputHangup :: Fd -> IO CInt
 #endif
 
+data Lifecycle = Exit ExitCode | Suspend
+
+supportsSuspend :: Bool
+stopProcess :: IO ()
+#ifdef mingw32_HOST_OS
+supportsSuspend = False
+stopProcess = pure ()
+#else
+supportsSuspend = True
+-- By the time the process stops, Vty has finished releasing its terminal.
+stopProcess = do
+  raiseSignal sigSTOP
+  group <- getProcessGroupID
+  -- With a controlling tty, a background SIGCONT must leave the shell in
+  -- charge. A supervisor using a PTY without job control may resume directly.
+  foreground <- getTerminalProcessGroupID stdInput `catchIOError` const (pure group)
+  when (foreground > 0 && foreground /= group) stopProcess
+#endif
+
+-- Snapshot before GHC or Vty configures stdin. GHC can leave ICANON off
+-- until process exit, whereas the shell needs its original mode on suspend.
+saveInputMode :: IO (IO ())
+#ifdef mingw32_HOST_OS
+saveInputMode = pure (pure ())
+#else
+saveInputMode = do
+  original <- getTerminalAttributes stdInput
+  pure (setTerminalAttributes stdInput original Immediately)
+#endif
+
 -- Deliver lifecycle events through Brick's event loop. Vty remains the sole
 -- reader of stdin. Restore the caller's signal handlers when the runner ends.
-withExitEvents :: (Maybe (BChan ExitCode) -> IO a) -> IO a
+withLifecycleEvents :: (Maybe (BChan Lifecycle) -> IO a) -> IO a
 #ifdef mingw32_HOST_OS
-withExitEvents action = action Nothing
+withLifecycleEvents action = action Nothing
 #else
-withExitEvents action = do
-  channel <- newBChan 1
-  let notify code = void (writeBChanNonBlocking channel (ExitFailure code))
+withLifecycleEvents action = do
+  channel <- newBChan 8
+  let notify = writeBChan channel
       handler signal code run = bracket
         (installHandler signal (Catch (notify code)) Nothing)
         (\previous -> installHandler signal previous Nothing)
         (const run)
       watch cancel = do
         lost <- throwErrnoIfMinus1Retry "poll(stdin)" (waitInputHangup cancel)
-        when (lost /= 0) (notify 129)
-  handler sigHUP 129 $ handler sigTERM 143 $
+        when (lost /= 0) (notify (Exit (ExitFailure 129)))
+  handler sigHUP (Exit (ExitFailure 129)) $ handler sigTERM (Exit (ExitFailure 143)) $ handler sigTSTP Suspend $
     bracket createPipe (\(r, w) -> closeFd r `finally` closeFd w) $ \(r, w) -> do
       done <- newEmptyMVar
-      bracket_ (forkFinally (watch r) (putMVar done))
-               (fdWrite w "x" >> takeMVar done >>= either throwIO pure)
-               (action (Just channel))
+      bracket (forkIO (watch r `finally` putMVar done ()))
+              (\tid -> fdWrite w "x" >> killThread tid >> takeMVar done)
+              (const (action (Just channel)))
 #endif
 
 shutdownTerminal :: ExitCode -> V.Vty -> IO ()

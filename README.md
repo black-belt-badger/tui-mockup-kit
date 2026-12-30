@@ -605,3 +605,37 @@ Both launchers and both native executables passed the attached signal checks.
 The six filing scenarios and nine replay route/ending combinations passed
 against the generated reference at three sizes in color and monochrome.
 [SEC/EDGAR verification](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/e159b31d905420353918bfbbb77fc601f6e4cb19/docs/binding-manifest.md#losing-the-terminal) · [Ollama verification](https://github.com/black-belt-badger/ollama-brick-demo/blob/8daa5191540e6b252004633e8ade64011a990f00/docs/binding-manifest.md#losing-the-terminal)
+
+## Suspending a foreground job and resuming it
+
+In the two original runners, Ctrl+Z arrived as modified input and was ignored.
+An external SIGTSTP could stop the foreground job with the alternate screen
+active and the cursor hidden. The shared runners now handle job control before
+domain bindings, including below the minimum viewport.
+
+| Action | Common player | POSIX Brick runner |
+|---|---|---|
+| Ctrl+Z or external SIGTSTP | Releases raw mode, cursor, bracketed paste and alternate screen, then stops the process. The SCXML session stays alive. | Ends the current Brick loop, shuts down Vty, restores the saved input attributes, then stops. The Haskell session stays in memory. |
+| Foreground resume with `fg` | SIGCONT reacquires the terminal and clears and redraws the current scene. A window-size refresh picks up a resize delivered to the shell. | Execution continues after the stop. A fresh Vty handle reads the current bounds, reenables bracketed paste and draws the retained session. |
+| SIGCONT during ordinary foreground operation | Clears and redraws the current session. | Vty's continue handler produces a resize event. At unchanged dimensions the runner explicitly refreshes Vty’s cached picture. |
+
+Raw Ctrl+Z is handled by the runner. A bracketed paste containing byte 26
+follows the existing paste policy. Both stop paths use SIGSTOP **after** releasing
+the tty. A SIGSTOP sent directly by another process gives the runner no cleanup
+opportunity. A suspended job has a stop status and can resume in the same PID.
+
+Run `bash test/player-runtime.sh` and `bash brick/test/paste.sh`. The neutral
+job-control tests use a private tmux pane and Bash monitor mode. The shell
+compares `stty -g`, cursor and screen modes and actual pasted bytes while the
+job is stopped. A bare SIGCONT must also repaint cells overwritten by the harness. The harness observes the stopped process, exercises a background
+continue and then uses Bash's `fg`. It changes dimensions while stopped,
+checks both the undersized and usable frames without a wake-up key, and
+verifies the eventual exit status and restored shell. This evidence is from
+Linux. The demos own the assertions about which draft, selection, partial reply
+and endings checklist return. [Shell supervisor](test/tty-run.sh) · [Shared checks](test/tmux.sh)
+
+One development run of the separate native foreground **disconnect** probe
+observed termination by SIGHUP instead of a normal exit with code 129. The two
+produce the same shell status but distinct parent wait statuses. The unchanged
+strict assertion passed on the next 60 isolated disconnects and in the full
+rerun. The cause of that intermittent result is unresolved.

@@ -69,3 +69,4 @@ done
 
 terminal_check_signals '0 paste(s) []' "$terminal_test_dir/probe"
 if [[ $(uname -s) == Linux ]]; then ruby test/terminal-loss.rb "$terminal_test_dir/probe"; fi
+terminal_check_job_control '0 paste(s)' '1 paste(s) [26] key=a' '2 paste(s) [100] key=b' "$terminal_test_dir/probe"

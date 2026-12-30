@@ -17,8 +17,28 @@ record_modes() {
 }
 
 stty -g > "$records/before" && record_modes before || exit 1
-"$@"
-code=$?
+if [[ ${1:-} == --job-control ]]; then
+  shift
+  set -m
+  stops=0
+  bash -c 'echo "$$" > "$1/pid"; shift; exec "$@"' job "$records" "$@"
+  code=$?
+  while [[ -n $(jobs -sp) ]]; do
+    stty -g > "$records/stopped" && cmp "$records/before" "$records/stopped" &&
+      record_modes stopped && diff -u "$records/before.modes" "$records/stopped.modes" || exit 1
+    ((stops++))
+    echo "tty restored for stop [$stops]"
+    IFS= read -r command || exit 1
+    case $command in
+      fg) fg; code=$? ;;
+      bg) bg && wait %+; code=$? ;;
+      *) exit 1 ;;
+    esac
+  done
+else
+  "$@"
+  code=$?
+fi
 stty -g > "$records/after" || exit 1
 echo "status=$code"
 if cmp "$records/before" "$records/after" && record_modes after &&

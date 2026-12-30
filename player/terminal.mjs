@@ -22,11 +22,29 @@ if (!stdin.isTTY || !stdout.isTTY || process.env.TERM === 'dumb') {
 
 const session = await start().catch(failStartup);
 const originalRaw = stdin.isRaw;
+const jobControl = process.platform !== 'win32';
 let closed = false;
+let suspended = false;
 let screenRequested = false;
 let pasting = false;
 let pending = Promise.resolve();
 let scheduled;
+
+function takeTerminal() {
+  stdin.setRawMode(true);
+  screenRequested = true;
+  stdout.write('\x1b[?1049h\x1b[?25l\x1b[?2004h');
+  draw(true);
+}
+
+function releaseTerminal() {
+  try {
+    if (isatty(stdin.fd) && stdin.isRaw !== originalRaw) stdin.setRawMode(originalRaw);
+  } finally {
+    if (screenRequested && isatty(stdout.fd) && !stdout.destroyed) stdout.write('\x1b[0m\x1b[?2004l\x1b[?25h\x1b[?1049l');
+    screenRequested = false;
+  }
+}
 
 function close(code = 0, error) {
   if (closed) return;
@@ -37,16 +55,39 @@ function close(code = 0, error) {
   stdin.pause();
   process.exitCode = code;
   try {
-    if (isatty(stdin.fd) && stdin.isRaw !== originalRaw) stdin.setRawMode(originalRaw);
+    releaseTerminal();
   } finally {
-    if (screenRequested && isatty(stdout.fd) && !stdout.destroyed) stdout.write('\x1b[0m\x1b[?2004l\x1b[?25h\x1b[?1049l');
     session.dispose();
   }
   if (error) console.error(error);
 }
 
-function draw(clear = false) {
+function suspend() {
+  if (closed || suspended) return;
+  try {
+    suspended = true;
+    pasting = false;
+    releaseTerminal();
+    process.kill(process.pid, 'SIGSTOP');
+  } catch (error) { close(1, error); }
+}
+
+function resume() {
   if (closed) return;
+  try {
+    if (suspended) {
+      suspended = false;
+      takeTerminal();
+    } else {
+      draw(true);
+    }
+    // A resize while the shell was foreground may have signalled only the shell.
+    process.kill(process.pid, 'SIGWINCH');
+  } catch (error) { close(1, error); }
+}
+
+function draw(clear = false) {
+  if (closed || suspended) return;
   try {
     const { columns, rows } = stdout;
     const screen = project(session, columns, rows);
@@ -70,6 +111,8 @@ function onKey(text, key) {
 }
 
 function handleKey(text, key) {
+  if (suspended) return;
+  if (jobControl && !pasting && key.ctrl && !key.meta && key.name === 'z') return suspend();
   if (!pasting && key.ctrl && key.name === 'c') return close(130);
   if (key.name === 'paste-start') { pasting = true; return; }
   if (key.name === 'paste-end') { pasting = false; return; }
@@ -91,6 +134,10 @@ function handleKey(text, key) {
 for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
   process.once(signal, () => close(code));
 }
+if (jobControl) {
+  process.on('SIGTSTP', suspend);
+  process.on('SIGCONT', resume);
+}
 // A foreground hangup can deliver EOF before the queued SIGHUP callback.
 // stdin.isTTY describes startup. isatty(fd) checks the current device.
 stdin.once('end', () => close(isatty(stdin.fd) ? 0 : 129));
@@ -101,11 +148,8 @@ function streamError(error) {
 stdin.once('error', streamError);
 stdout.on('error', streamError);
 try {
-  stdin.setRawMode(true);
   emitKeypressEvents(stdin, { escapeCodeTimeout: 75 });
   stdin.on('keypress', onKey);
   stdout.on('resize', resize);
-  screenRequested = true;
-  stdout.write('\x1b[?1049h\x1b[?25l\x1b[?2004h');
-  draw(true);
+  takeTerminal();
 } catch (error) { close(1, error); }
