@@ -23,13 +23,14 @@ end
 
 def check_case(mode, brick, command)
   input, slave = PTY.open
-  display, screen = mode == :input_loss ? PTY.open : [input, slave]
+  display, screen = %i[input_loss deferred_hup].include?(mode) ? PTY.open : [input, slave]
   slave.winsize = screen.winsize = [24, 100]
   original = attributes(slave)
+  controlling = %i[foreground_loss deferred_hup].include?(mode)
   pid = fork do
     Process.setsid
     # Acquire a controlling terminal only for the kernel SIGHUP case.
-    File.open(slave.path, 'r+') if mode == :foreground_loss
+    File.open(slave.path, 'r+') if controlling
     STDIN.reopen(slave)
     STDOUT.reopen(screen)
     exec({ 'TERM' => 'xterm-256color' }, *command)
@@ -56,9 +57,9 @@ def check_case(mode, brick, command)
                  input.write("q\n")
                end
                0
-             when :foreground_loss, :no_signal_loss, :input_loss
+             when :foreground_loss, :deferred_hup, :no_signal_loss, :input_loss
                group = IO.popen(['ps', '-o', 'tpgid=', '-p', pid.to_s], &:read).to_i
-               wanted = mode == :foreground_loss ? pid : -1
+               wanted = controlling ? pid : -1
                raise "unexpected foreground group #{group}" unless group == wanted
                input.close
                129
@@ -76,6 +77,9 @@ def check_case(mode, brick, command)
       Timeout.timeout(8) { loop { bytes << display.readpartial(4096) } }
     rescue Errno::EIO, EOFError
       check_modes(bytes, false)
+      if mode == :deferred_hup && !bytes.include?('caller unmasked SIGHUP')
+        raise 'runner skipped caller cleanup'
+      end
     end
   end
   puts "PASS #{brick ? 'Brick' : 'player'} #{mode} (exit #{expected})"
@@ -97,3 +101,7 @@ command = brick ? ARGV : ['node', "#{kit}/player/terminal.mjs", "#{kit}/test/run
 %i[hup term eof input_loss no_signal_loss foreground_loss].each do |mode|
   check_case(mode, brick, command)
 end
+
+# Force the poll-first ordering. Returning to a caller that unmasks a pending
+# kernel SIGHUP must still give waitpid a normal exit of 129.
+check_case(:deferred_hup, true, command + ['--defer-hup']) if brick

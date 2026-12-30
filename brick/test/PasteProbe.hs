@@ -1,9 +1,18 @@
+{-# LANGUAGE CPP #-}
 module Main (main) where
 
 import Brick (attrMap, str)
 import qualified Data.ByteString as Bytes
 import qualified Graphics.Vty as V
 import System.Environment (getArgs)
+#ifdef linux_HOST_OS
+import Control.Exception (finally)
+import Control.Monad (unless)
+import System.Environment (getExecutablePath)
+import System.Posix.Process (executeFile)
+import System.Posix.Signals (Handler(Default), addSignal, blockSignals, emptySignalSet,
+                            getSignalMask, inSignalSet, installHandler, sigHUP, unblockSignals)
+#endif
 import TUI.Mockup.Brick
 
 -- The probe exposes the runner's callback boundary to the tmux test.
@@ -14,7 +23,27 @@ main = do
         ["--fail-first-frame"] -> terminal { drawScreen = \_ _ -> error "fixture first draw failed" }
         ["--runtime-faults"] -> terminal { drawScreen = runtimeDraw, onInput = runtimeInput }
         _ -> terminal
-  runTerminal probe (0 :: Int, Bytes.empty, ' ')
+  let run = runTerminal probe (0 :: Int, Bytes.empty, ' ')
+#ifdef linux_HOST_OS
+      hup = addSignal sigHUP emptySignalSet
+  case args of
+    -- exec makes every new RTS thread inherit the blocked mask. The parent
+    -- closes the actual master; there is no test-generated SIGHUP.
+    ["--defer-hup"] -> do
+      exe <- getExecutablePath
+      blockSignals hup
+      executeFile exe False ["--release-hup-on-return"] Nothing
+    ["--release-hup-on-return"] -> run `finally` do
+      mask <- getSignalMask
+      unless (inSignalSet sigHUP mask) (fail "caller's SIGHUP mask changed")
+      previous <- installHandler sigHUP Default Nothing
+      case previous of
+        Default -> unblockSignals hup >> putStrLn "caller unmasked SIGHUP"
+        _ -> fail "caller's SIGHUP disposition changed"
+    _ -> run
+#else
+  run
+#endif
   where
     terminal = Terminal (40, 10) (attrMap V.defAttr []) draw input
     draw _ (count, bytes, key) =

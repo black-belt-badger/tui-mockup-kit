@@ -20,7 +20,8 @@ import System.IO (hIsTerminalDevice, stdin, stdout)
 import System.IO.Error (catchIOError)
 import System.Posix.Signals (Handler(Catch), installHandler, raiseSignal, sigHUP, sigSTOP, sigTERM, sigTSTP)
 
-foreign import ccall safe "mockup_wait_input_hangup" waitInputHangup :: Fd -> IO CInt
+foreign import ccall unsafe "mockup_input_sends_sighup" inputSendsHup :: IO CInt
+foreign import ccall safe "mockup_wait_input_hangup" waitInputHangup :: Fd -> CInt -> IO CInt
 #endif
 
 data Lifecycle = Exit ExitCode | Suspend
@@ -61,13 +62,14 @@ withLifecycleEvents action = action Nothing
 #else
 withLifecycleEvents action = do
   channel <- newBChan 8
+  kernelSendsHup <- inputSendsHup
   let notify = writeBChan channel
       handler signal code run = bracket
         (installHandler signal (Catch (notify code)) Nothing)
         (\previous -> installHandler signal previous Nothing)
         (const run)
       watch cancel = do
-        lost <- throwErrnoIfMinus1Retry "poll(stdin)" (waitInputHangup cancel)
+        lost <- throwErrnoIfMinus1Retry "poll(stdin)" (waitInputHangup cancel kernelSendsHup)
         when (lost /= 0) (notify (Exit (ExitFailure 129)))
   handler sigHUP (Exit (ExitFailure 129)) $ handler sigTERM (Exit (ExitFailure 143)) $ handler sigTSTP Suspend $
     bracket createPipe (\(r, w) -> closeFd r `finally` closeFd w) $ \(r, w) -> do

@@ -606,6 +606,41 @@ The six filing scenarios and nine replay route/ending combinations passed
 against the generated reference at three sizes in color and monochrome.
 [SEC/EDGAR verification](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/e159b31d905420353918bfbbb77fc601f6e4cb19/docs/binding-manifest.md#losing-the-terminal) · [Ollama verification](https://github.com/black-belt-badger/ollama-brick-demo/blob/8daa5191540e6b252004633e8ade64011a990f00/docs/binding-manifest.md#losing-the-terminal)
 
+### Brick disconnect and the parent’s wait status
+
+On Linux, closing the last PTY master wakes slave pollers before the kernel
+sends SIGHUP to the controlling session leader. The previous runner could take
+the poll path, release Vty and restore the caller’s default SIGHUP disposition
+while that signal was still outstanding. Delivery then killed the process.
+Both outcomes appear as 129 in Bash. Only normal exit gives the parent
+`WIFEXITED(status)` and `WEXITSTATUS(status) == 129`.
+[Linux PTY close](https://codebrowser.dev/linux/linux/drivers/tty/pty.c.html#pty_close) · [Kernel signal delivery](https://codebrowser.dev/linux/linux/drivers/tty/tty_jobctrl.c.html#tty_signal_session_leader)
+
+The runner records whether stdin is the Linux PTY slave for which it is the
+controlling session leader. On that descriptor, `POLLHUP` leaves exit to the
+installed signal handler. The watcher waits on its cancellation pipe with
+SIGHUP unblocked on that OS thread during `ppoll`. This also handles a mask
+inherited across exec. Other input PTYs still use poll to exit when no kernel
+signal is due. [Watcher](brick/cbits/input_hangup.c) · [Signal and pipe lifetime](brick/src/TUI/Mockup/Brick/Lifetime.hs)
+
+The old probe failed on the 14th ordinary disconnect. The regression blocks
+SIGHUP before exec, closes the real controlling master after a rendered
+keypress, and unmasks the signal when the runner unwinds. It checks the
+caller’s mask and disposition, the resets and caller cleanup marker on the
+surviving output PTY, and the raw parent wait status. The syscall
+trace of that regression showed the following order.
+
+| Runner | Observed shutdown order | Parent |
+|---|---|---|
+| Before | Poll woke, cleanup restored `SIG_DFL`, kernel SIGHUP was delivered | `WIFSIGNALED`, signal 1 |
+| Fixed | Poll woke, SIGHUP was delivered during the cancellable wait, cleanup completed, `exit_group(129)` ran | `WIFEXITED`, code 129 |
+
+Run `bash brick/test/paste.sh` for the regression and the surrounding tty
+checks. The fixed runner also passed 500 consecutive ordinary controlling-PTY
+disconnects and 25 consecutive deferred-delivery cases. At verification, SEC/EDGAR `03f4192` and Ollama `f46a529` both
+still pinned kit `7b3c00b`; this change is confined to the kit.
+[Linux PTY regression](test/terminal-loss.rb) · [Native probe](brick/test/PasteProbe.hs)
+
 ## Suspending a foreground job and resuming it
 
 In the two original runners, Ctrl+Z arrived as modified input and was ignored.
@@ -633,12 +668,6 @@ checks both the undersized and usable frames without a wake-up key, and
 verifies the eventual exit status and restored shell. This evidence is from
 Linux. The demos own the assertions about which draft, selection, partial reply
 and endings checklist return. [Shell supervisor](test/tty-run.sh) · [Shared checks](test/tmux.sh)
-
-One development run of the separate native foreground **disconnect** probe
-observed termination by SIGHUP instead of a normal exit with code 129. The two
-produce the same shell status but distinct parent wait statuses. The unchanged
-strict assertion passed on the next 60 isolated disconnects and in the full
-rerun. The cause of that intermittent result is unresolved.
 
 Both demos pin kit `7b3c00b8926af0d9991aa49134db56ebab50f79b` in Stack and
 npm. Their local CI regenerated all four artifacts byte-for-byte. The six
