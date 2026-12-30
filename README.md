@@ -153,7 +153,7 @@ Both generators read their own Haskell models directly for the guide. The manife
 | What needs an existential type? | `Field Filing` packages differently typed record selectors with matching formatters in one list. | `Scene` packages pages of different phases in one route/page list. |
 | Who defines physical keys? | The demo uses the kit’s `PhysicalKey` directly, including `FormText`. | The demo defines `Key` and translates it to `PhysicalKey` when generating artifacts. |
 
-Keep the present API. Neither action GADT encodes the destination of a transition. The demos separately choose targets, available scenes and the meaning of each shortcut. A shared page type or transition class would still need each consumer to supply its scene and transition rules. Revisit extraction when two consumers need the same operation on indexed values beyond pairing a key with an action. [Filing model](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/d2cd7000f8f1b129d56c458cd312033efd51e96d/design/Model.hs) · [Replay model](https://github.com/black-belt-badger/ollama-brick-demo/blob/0ec477f17c4867eb0668719806f16f005d811986/design/Model.hs)
+The models keep their own action GADTs and transition destinations. The demos separately choose targets, available scenes and the meaning of each shortcut. A shared page type or transition class would still need each consumer to supply its scene and transition rules. The native reducers now also share [ordered binding lookup](#applying-typed-bindings-in-a-native-reducer). [Filing model](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/d2cd7000f8f1b129d56c458cd312033efd51e96d/design/Model.hs) · [Replay model](https://github.com/black-belt-badger/ollama-brick-demo/blob/0ec477f17c4867eb0668719806f16f005d811986/design/Model.hs)
 
 ### Where model-to-manifest projection stops
 
@@ -363,3 +363,11 @@ including a demo’s GADT mode index.
 This is a binding-list operation. Its `Nothing` means that no key matched.
 Ollama’s outer `Maybe Replay` separately represents whether the session
 continues. Filing represents quit in the browser state as `Closed`.
+
+**Verified consumers.** The kit tests cover overlapping matches, skipping a
+nonmatching binding, and an unbound key. Both demos pin kit revision
+`b9624a18b18f6ca3f2fe2a6e24b1cdf166b8c64b`. Their pure suites passed all
+54 filing steps and 12 replay attempts. In the native terminal, all six filing
+scenarios and all nine route/ending combinations matched the generated player at
+three sizes in color and monochrome. The four artifacts in each demo regenerated
+byte for byte. [Filing reducer](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/b9d99d896bee5fc0e1c4d8625433373feee4c373/app/Browser.hs) · [Replay reducer](https://github.com/black-belt-badger/ollama-brick-demo/blob/b944ea044b99bdc653dbd0dd13dec4530c5183ce/app/Replay.hs)
