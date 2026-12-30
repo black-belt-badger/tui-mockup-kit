@@ -1,6 +1,7 @@
 import assert, { AssertionError } from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -11,15 +12,7 @@ const namedKeys = new Map(Object.entries({
   escape: 'Escape', backspace: 'BSpace', tab: 'Tab', 'ctrl+c': 'C-c',
 }));
 
-// Keep the pane alive after exit so the test can inspect the terminal restoration marker.
-const launch = [
-  'before=$(stty -g) || exit 1',
-  '"$@"',
-  'code=$?',
-  'after=$(stty -g) || exit 1',
-  'if [[ "$before" == "$after" ]]; then echo "tty restored, exit $code"; fi',
-  'sleep 30',
-].join('\n');
+const ttyRunner = fileURLToPath(new URL('./tty-run.sh', import.meta.url));
 
 // Resolve the Stack executable and load the reference once per suite. Each call
 // to the returned function gets its own tmux server, dimensions and SCXML data.
@@ -85,7 +78,7 @@ export async function createBrickRunner({ root, executable, args, manifest = joi
     try {
       session = await player.start();
       tmux('new-session', '-d', '-s', 'app', '-x', String(width), '-y', String(height),
-        '-c', root, 'bash', '-c', launch, 'brick-test', program, ...args);
+        '-c', root, 'bash', ttyRunner, dir, program, ...args);
       await scenario({
         session, sendKey, paste, resize, waitFor, checkResizeRecovery,
         async press(key) {
@@ -96,7 +89,7 @@ export async function createBrickRunner({ root, executable, args, manifest = joi
           return displayLines(player.project(session, width, height), true);
         },
         waitForExit(code, description) {
-          return waitFor(frame => assert.ok(frame.split('\n').includes('tty restored, exit ' + code), frame), description);
+          return waitFor(frame => assert.ok(frame.split('\n').includes('tty restored [' + code + ']'), frame), description);
         },
       });
     } finally {

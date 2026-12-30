@@ -218,7 +218,7 @@ From the demo root, source the installed kit's `test/tmux.sh` in Bash and call `
 | `resize_preview WIDTH HEIGHT` | Dimensions at each step. |
 | `terminal_wait_for TEXT [TEXT ...]` | Literal strings that must appear together in one decoded frame. A timeout prints the last frame. |
 | `capture_frame -e` | Capture with styling escapes so a scenario can check monochrome rendering. |
-| `terminal_wait_for 'status=0'` and `cmp "$terminal_tty_dir/before" "$terminal_tty_dir/after"` | Expected exit status and whether to assert tty restoration. Each session gets its own snapshots. |
+| `terminal_wait_for_exit CODE` | Verify exact status and restored terminal state after the scenario sends its chosen quit key or Ctrl+C. |
 
 SEC/EDGAR chooses filing lookup inputs and expected rows. Ollama chooses replay routes, costs, endings and the screens that must show its offline marker. Both demos choose the terminal sizes and expected rendering at those sizes.
 
@@ -459,3 +459,31 @@ Both demos verified this contract with kit revision `f1ed3f9e1baa3d1e4ce82a14c38
 Local CI regenerated all four artifacts byte for byte in each demo. The
 generated-player tmux runs and all six filing and nine native replay scenarios
 passed in color and monochrome. [Filing recovery](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/f8a696d872c5c3af951129aece89951c1de75e35/docs/binding-manifest.md#resizing-with-a-find-draft) · [Replay recovery](https://github.com/black-belt-badger/ollama-brick-demo/blob/21d0e929d4d92fab867573646a60193b542470b1/docs/binding-manifest.md#resizing-a-paused-replay)
+
+## Normal quit and Ctrl+C
+
+| Exit | Common player | Brick runner | Process status |
+| --- | --- | --- | --- |
+| Normal quit | The scene binds a key to an event. After dispatch settles, reaching the chart’s top-level final state gives the session status `done` and the driver calls `close()`. | An application callback returns `Nothing`. The runner calls `halt`, Brick/Vty shuts down, and `runTerminal` returns to the executable. | 0 in both demos |
+| Ctrl+C key | Outside bracketed paste the driver intercepts Ctrl+C before the size check and calls `close(130)`. | The runner intercepts the Vty Ctrl+C key before checking size or calling the reducer. It records the interrupt, halts, then exits with 130 after `defaultMain` returns. | 130, including below the minimum |
+
+The player’s close handler runs once. It stops pending redraws, detaches
+keyboard and resize listeners, restores raw mode, resets styling, disables
+bracketed paste, shows the cursor, leaves the alternate screen and disposes
+the SCXML session. Pasted Ctrl+C remains paste input in both runners.
+[Player driver](player/terminal.mjs) · [Brick runner](brick/src/TUI/Mockup/Brick.hs)
+
+The [shared tty probe](test/tty-run.sh) runs either executable inside a private
+tmux pane. It records the child’s actual exit status and compares `stty -g`
+before and after. Separately it compares tmux’s screen-buffer and cursor flags,
+and the bytes received by a plain shell read from a bracket-aware tmux paste.
+The tests start from a fresh pane. This exercises the return to a shell with
+ordinary tty settings. The parent stays alive so tmux cannot hide a cleanup
+failure by destroying the pane.
+
+Use `terminal_wait_for_exit CODE` in shell scenarios and `waitForExit(code,
+description)` in native traces. The [kit player test](test/contract.mjs) binds
+`!` to completion in a synthetic chart. The [neutral Brick probe](brick/test/paste.sh)
+checks a callback-requested quit and physical Ctrl+C at usable and undersized
+bounds. Each demo owns which keys quit in which scenes and which keys edit,
+cancel, go back or choose an ending.

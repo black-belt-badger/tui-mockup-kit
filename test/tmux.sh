@@ -13,22 +13,22 @@ terminal_test_cleanup() {
 
 # Each start selects a fresh session and a separate pair of tty snapshots.
 start_player() {
-  local width=$2 height=$3
+  local session=$1 width=$2 height=$3
+  shift 3
+  start_terminal "$session" "$width" "$height" ./play "$@"
+}
+
+start_terminal() {
+  local width=$2 height=$3 wrapper
   terminal_session=$1
   shift 3
+  wrapper=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tty-run.sh
   terminal_tty_dir=$(mktemp -d "$terminal_test_dir/tty.XXXXXXXX")
   terminal_tmux new-session -d -s "$terminal_session" -x "$width" -y "$height" \
-    -c "$PWD" bash -c '
-      tty_dir=$1
-      shift
-      stty -g > "$tty_dir/before" || exit 1
-      ./play "$@"
-      result=$?
-      stty -g > "$tty_dir/after" || exit 1
-      echo "status=$result"
-      sleep 60
-    ' terminal-player "$terminal_tty_dir" "$@"
+    -c "$PWD" bash "$wrapper" "$terminal_tty_dir" "$@"
 }
+
+terminal_wait_for_exit() { terminal_wait_for "tty restored [$1]"; }
 
 send_keys() { terminal_tmux send-keys -t "$terminal_session" "$@"; }
 resize_preview() { terminal_tmux resize-window -t "$terminal_session" -x "$1" -y "$2"; }
@@ -89,6 +89,5 @@ terminal_check_small_interrupt() {
   start_player interrupt "$width" "$((height - 1))" "$@"
   terminal_wait_for "Resize to ${width}x${height}" 'Ctrl+C exits'
   send_keys C-c
-  terminal_wait_for 'status=130'
-  cmp "$terminal_tty_dir/before" "$terminal_tty_dir/after"
+  terminal_wait_for_exit 130
 }

@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "exports": {".": "./player/preview.mjs", "./testing": "./test/player.mjs", "./testing/brick": "./test/brick.mjs"},
-  "files": ["cli", "player", "test/contract.mjs", "test/player.mjs", "test/brick.mjs", "test/launcher.sh", "test/tmux.sh"],
+  "files": ["cli", "player", "test/contract.mjs", "test/player.mjs", "test/brick.mjs", "test/launcher.sh", "test/tmux.sh", "test/tty-run.sh"],
   "engines": {"node": ">=22.12"},
   "peerDependencies": {"tui-studio": "1.0.0"},
   "dependencies": {"@tinyactors/scxmljs": "0.6.0"}

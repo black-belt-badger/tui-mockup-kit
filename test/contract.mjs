@@ -147,3 +147,21 @@ test('paste uses only the text fallback of the active scene', async t => {
   await player.press(s, 'x');
   assert.equal(s.snapshot().value, 'A! zx');
 });
+
+test('normal completion follows the bound event into a top-level final state', async t => {
+  const { dir, spec, load } = fixture(t);
+  const name = spec.scenes[0].views.at(-1).name;
+  spec.scenes = [{ state: 'open', keys: [{ key: '!', event: 'finish' }],
+    paste: 'ignore', views: [{ name, slots: [] }] }];
+  writeFileSync(join(dir, spec.chart), `<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" initial="open">
+    <state id="open"><transition event="finish" target="finished"/></state>
+    <final id="finished"/>
+  </scxml>`);
+  const player = await load();
+  const session = await player.start();
+  t.after(() => session.dispose());
+  for (const key of ['q', 'escape']) await player.press(session, key);
+  assert.equal(session.activeStateIds().at(-1), 'open');
+  await player.press(session, '!');
+  assert.equal(session.status, 'done');
+});
