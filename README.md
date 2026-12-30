@@ -70,6 +70,24 @@ Both generated files declare SCXML 1.0, an ECMAScript datamodel and an initial s
 
 **What acceptance tests add.** Two temporary chart edits preserved the state names, events and data fields. One sent a 10-K match to the prior annual filing. The other appended `XX` on completion. Both loaded successfully and produced the changed outcomes. The shared tests exercise bundle compatibility. The demo tests establish which filing and which reply the reader should get. [Shared contract tests](test/contract.mjs)
 
+## Studio YAML consumed by the player
+
+Studio treats the entries in `states` as screens on a design board. The common player indexes those entries by unique, nonempty `name` and uses their `layout` trees as templates. The active SCXML leaf picks a manifest scene, whose ordered `views` name the eligible templates. This permits six filing scenes to share eight templates and seventeen replay scenes to use 51 distinct ones. Both boards specify the `tokyo-night` theme. Their titles and board grid settings arrange or identify the Studio overview. Terminal rendering uses the chosen layout, theme and viewport. [Player loader and projection](player/preview.mjs)
+
+**Viewport selection.** A template inherits the board viewport unless it specifies its own. The player chooses the first manifest view that fits both width and height, renders at the authored dimensions and centers the result. Preflight rejects nonpositive or noninteger dimensions and a view shadowed by an earlier one. Each scene in a bundle must end at the same minimum viewport. Below it the driver displays a resize prompt. A resize reprojects the existing session. [Terminal driver](player/terminal.mjs)
+
+| Terminal (columns × rows) | Filing view | Replay view |
+| --- | --- | --- |
+| 40×10 | Compact card | Resize prompt |
+| 80×16 | Standard list and detail | Standard conversation |
+| 132×15 | Wide comparison or detail | Compact conversation |
+| 132×19 | Wide | Standard |
+| 132×20 | Wide | Wide with inspector |
+
+**Layout composition.** For each projection the player clones the template, applies the manifest slots in order to the live snapshot and calls Studio’s screen compiler. A referenced node ID must resolve exactly once in the relevant layout and have the shape its slot expects. YAML anchors and aliases reuse authored structure when the board is parsed. The optional top-level `player` map supplies named fragments to slots during projection. Filing uses both forms of reuse. Replay keeps its text and checked labels inline and needs only node targets. [Slot operands](#binding-manifest-v1)
+
+**Checking a board change.** Run `./play --generated --check` in a demo. Preflight compiles each referenced view with initial chart data and exercises the content-table rows used by fragments. Renaming `compactFind` in a temporary filing board or `counter` in a replay template caused preflight to reject the missing reference. A structurally valid view can still omit an important accession or show a misleading cost. Each demo owns its layout trees, dimensions, content and rendered assertions. [Generated filing board](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/1f512428ceabd0e222c82d2000d257ef82e613e5/docs/generated/filings.tui.yaml) · [Generated replay board](https://github.com/black-belt-badger/ollama-brick-demo/blob/6f2cae7ab116afabf87355b6d282d92f0a560a82/docs/generated/chat.tui.yaml)
+
 ## Generating Studio and SCXML
 
 Version 0.1.1.0 adds two Haskell modules used by both demo generators.
