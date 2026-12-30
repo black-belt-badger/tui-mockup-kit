@@ -59,3 +59,19 @@ The baseline is [SEC/EDGAR cca93f2](https://github.com/black-belt-badger/sec-edg
 Count with `wc -l` on those six source files, including comments, signatures, blank lines and the existing manual functions in Interaction. Generated files, tests, playback and manifest code are outside the count. The demos shed 28 local lines. Shared syntax and escaping now have one implementation and six focused regression cases.
 
 EDGAR still assembles its list and comparison panes, resolves first matches and restores selection through shallow history. Ollama still chooses when cloud review is required, appends the final fragment and calculates ending progress. Each demo's build regenerates the same four reviewed artifacts.
+
+## Generating binding manifests and user guides
+
+Both applications start with ordered bindings between a key and a mode-specific action. Version 0.1.2.0 shares that pair as `BindingOf key action`. Each demo supplies its own action GADT, so a change can still fail to typecheck when an action belongs to a different mode.
+
+| Layer | Shared implementation | Decision in each demo |
+| --- | --- | --- |
+| Key spelling | `TUI.Mockup.Binding` turns a physical key into a guide label or player name. Esc displays as `Esc` and dispatches as `escape`. Literal characters preserve case. | Which keys a mode accepts and which chart event and payload each one sends. |
+| Binding manifest | `bindEvent` constructs a key entry. The existing `TUI.Mockup.Manifest` writer serializes the ordered scenes, paste policy, views and slots to version 1 JSON. | Scene enumeration, restrictions at navigation boundaries, paste permission, view priority and slot sources. |
+| User guide | `TUI.Mockup.Guide` derives ordered key/effect pairs and renders Markdown code spans and tables, including literal pipes inside cells. | The order and grouping of tasks, command descriptions, headings, examples and explanatory prose. |
+
+**SEC/EDGAR** uses one row per key in separate Browse and Find tables. A third table derives the first matching filing, date and accession from the fixture. The Find text fallback sends `char` with the character as payload. Paste is enabled while editing. Filing selection, history and the composition of detail panes determine the six manifest scenes.
+
+**Ollama** keeps its closed key type and maps it to physical keys. The guide puts several shortcuts in one cell for each of five reader-facing screen groups. Its manifest describes 17 playable scenes. On the pause screen `x` sends `letter_x` without a payload. The demo owns the route choices, explanations of partial replies and session progress.
+
+Both generators read their own Haskell models directly for the guide. The manifest omits explanations and the guide groups several runtime states together. The original comparison inputs are [SEC/EDGAR](https://github.com/black-belt-badger/sec-edgar-brick-demo/tree/4d39aad0fc9e44888c564badcf732ac7910494b0/design) and [Ollama](https://github.com/black-belt-badger/ollama-brick-demo/tree/bed4a6511bd27e1b3a71aa4cecd2b50b586bca53/design). Each demo's `design/check.sh` regenerates the bundle and tests a temporary key change through the guide, rendered hints and live player.

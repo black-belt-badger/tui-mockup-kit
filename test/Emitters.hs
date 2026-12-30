@@ -1,6 +1,9 @@
 module Main where
 
 import Control.Monad (unless)
+import qualified TUI.Mockup.Binding as Binding
+import qualified TUI.Mockup.Guide as Guide
+import TUI.Mockup.Manifest (KeySpec(..))
 import qualified TUI.Mockup.Studio as Studio
 import qualified TUI.Mockup.SCXML as XML
 
@@ -16,5 +19,20 @@ main = do
     (XML.transition "end" [] XML.External "done" Nothing)
   equal "explicit end tag" "<transition event=\"end\" target=\"done\"></transition>"
     (XML.transition "end" [] XML.External "done" (Just ""))
+  let event key name payload = case Binding.bindEvent key name payload of
+        KeySpec physical scxml sendKey -> (physical, scxml, sendKey)
+  equal "literal preserves case and application payload" ("A", "char", True)
+    (event (Binding.Literal 'A') "char" True)
+  equal "physical and chart names differ" ("escape", "esc", False)
+    (event (Binding.Named "Esc") "esc" False)
+  equal "text fallback" ("text", "char", True) (event Binding.FormText "char" True)
+  equal "literal tick label" "`` ` ``" (Guide.codeSpan "`")
+  equal "interior tick run" "```a``b```" (Guide.codeSpan "a``b")
+  equal "label with exterior spaces" "`  x  `" (Guide.codeSpan " x ")
+  let hints = Guide.bindingHints Binding.keyLabel id
+        [Binding.Bind (Binding.Literal '|') "one", Binding.Bind (Binding.Named "Esc") "two"]
+  equal "binding order and literal pipes in guide tables"
+    ["| Key | Effect |", "| --- | --- |", "| `\\|` | one |", "| `Esc` | two |"]
+    (Guide.table ["Key", "Effect"] [[key, effect] | (key, effect) <- hints])
   where
     equal label expected actual = unless (expected == actual) (fail label)
