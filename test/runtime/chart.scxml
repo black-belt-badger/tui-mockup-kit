@@ -1,0 +1,15 @@
+<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" datamodel="ecmascript" initial="probe">
+  <datamodel>
+    <data id="status" expr="'Ready for input'"/>
+    <data id="detail" expr="'Valid detail'"/>
+  </datamodel>
+  <state id="probe">
+    <transition event="arm"><assign location="status" expr="'Input accepted'"/></transition>
+    <transition event="dispatch-fault"/>
+    <transition event="bad-expression"><assign location="status" expr="absentValue.missing"/></transition>
+    <transition event="invalidate">
+      <assign location="detail" expr="42"/>
+      <assign location="status" expr="'Compact still fits'"/>
+    </transition>
+  </state>
+</scxml>

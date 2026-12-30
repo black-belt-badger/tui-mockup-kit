@@ -61,6 +61,14 @@ function draw(clear = false) {
 function resize() { draw(true); }
 
 function onKey(text, key) {
+  try {
+    handleKey(text, key);
+  } catch (error) {
+    close(1, error);
+  }
+}
+
+function handleKey(text, key) {
   if (!pasting && key.ctrl && key.name === 'c') return close(130);
   if (key.name === 'paste-start') { pasting = true; return; }
   if (key.name === 'paste-end') { pasting = false; return; }

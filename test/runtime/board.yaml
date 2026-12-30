@@ -1,0 +1,9 @@
+title: Runtime failure probe
+viewport: {cols: 40, rows: 10}
+theme: tokyo-night
+states:
+  - name: compact
+    layout: {type: pane, content: [{id: status, text: status}]}
+  - name: wide
+    viewport: {cols: 80, rows: 10}
+    layout: {type: pane, content: [{id: status, text: status}, {id: detail, text: detail}]}

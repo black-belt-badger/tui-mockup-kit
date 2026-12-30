@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { loadPlayer } from '../player/preview.mjs';
 import { loadTestBundle } from './player.mjs';
@@ -164,4 +165,17 @@ test('normal completion follows the bound event into a top-level final state', a
   assert.equal(session.activeStateIds().at(-1), 'open');
   await player.press(session, '!');
   assert.equal(session.status, 'done');
+});
+
+test('a chart execution error can settle and accept the next key', async t => {
+  const player = await loadPlayer(fileURLToPath(new URL('./runtime/bindings.json', import.meta.url)));
+  const session = await player.start();
+  t.after(() => session.dispose());
+  const errors = [];
+  session.addEventListener('error', event => errors.push(event.kind));
+  await player.press(session, 'e');
+  assert.deepEqual(errors, ['error.execution']);
+  assert.equal(session.snapshot().status, 'Ready for input');
+  await player.press(session, 'a');
+  assert.equal(session.snapshot().status, 'Input accepted');
 });

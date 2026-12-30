@@ -44,3 +44,25 @@ start_terminal bad-draw 100 24 "$terminal_test_dir/probe" --fail-first-frame
 terminal_wait_for 'fixture first draw failed'
 terminal_wait_for_exit 1
 echo 'PASS Brick startup refusals and first-frame failure restore the shell'
+
+for fault in input redraw resize; do
+  stderr="$terminal_test_dir/$fault.stderr"
+  start_terminal "$fault" 60 24 bash -c 'exec "$1" --runtime-faults 2>"$2"' probe "$terminal_test_dir/probe" "$stderr"
+  terminal_wait_for '0 paste(s) []'
+  terminal_check_takeover
+  send_keys a
+  terminal_wait_for 'key=a'
+  case $fault in
+    input) send_keys i; diagnostic='fixture input callback failed' ;;
+    redraw) send_keys d; diagnostic='fixture redraw failed' ;;
+    resize)
+      send_keys r
+      terminal_wait_for 'key=r'
+      resize_preview 100 24
+      diagnostic='fixture redraw failed'
+      ;;
+  esac
+  terminal_wait_for_exit 1
+  grep -Fq "$diagnostic" "$stderr"
+  echo "PASS Brick $fault failure after live input: diagnostic, status 1 and tty restored"
+done

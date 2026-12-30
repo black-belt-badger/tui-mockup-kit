@@ -1,0 +1,17 @@
+{
+  "version": 1, "board": "board.yaml", "chart": "chart.scxml",
+  "scenes": [{
+    "state": "probe", "paste": "ignore",
+    "keys": [
+      {"key": "a", "event": "arm"}, {"key": "i", "event": "dispatch-fault"},
+      {"key": "d", "event": "invalidate"}, {"key": "e", "event": "bad-expression"}
+    ],
+    "views": [
+      {"name": "wide", "slots": [
+        {"kind": "text", "target": "status", "source": "status"},
+        {"kind": "text", "target": "detail", "source": "detail"}
+      ]},
+      {"name": "compact", "slots": [{"kind": "text", "target": "status", "source": "status"}]}
+    ]
+  }]
+}

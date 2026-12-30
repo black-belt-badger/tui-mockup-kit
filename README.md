@@ -522,3 +522,32 @@ Both demos verified kit revision `bd2e66e9aafc9ada47c3aaccacbdcaab84e0d20a`.
 Local CI regenerated all four artifacts byte for byte. The generated-player
 terminal tests and the six native filing scenarios and nine replay route/ending
 combinations passed in color and monochrome. [Filing startup](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/25c952f362a7bfe712dc383e2d9eb44fd7416134/docs/binding-manifest.md#starting-the-filing-browser) · [Replay startup](https://github.com/black-belt-badger/ollama-brick-demo/blob/c6644edc0ae547bae157f50d6c597ed524f5cad6/docs/binding-manifest.md#starting-the-offline-replay)
+
+## Input and redraw failures after startup
+
+| Failure after a working frame | Generated player | Native Brick runner |
+| --- | --- | --- |
+| Input handler throws | The keypress listener catches synchronous decoding errors. Dispatch through `press` runs on a promise queue. A thrown exception or rejected dispatch reaches `close(1, error)`. | A thrown `onInput` exception unwinds Brick’s event loop. Brick 2.9 shuts down the Vty context and rethrows. An uncaught exception in either demo exits with status 1. |
+| A later view fails to draw | A key schedules a coalesced redraw. A resize calls the same draw function immediately. Projection, rendering and synchronous frame writes share its error handler. | A key can install a state that fails on the next draw, or a resize can select a view that fails. Both draws run inside Brick’s event-loop exception handler. |
+
+The player’s close guard cancels the scheduled draw and prevents queued input
+from dispatching after closure. It restores the tty, releases the SCXML session,
+prints the error to stderr and sets exit status 1. A chart action can instead
+raise the SCXML platform event `error.execution` internally. The contract test
+exercises a bad assignment that settles, retains the previous field value and
+accepts the next key. [Player](player/terminal.mjs) · [Player contracts](test/contract.mjs) · [Brick 2.9 event loop](https://github.com/jtdaugherty/brick/blob/2.9/src/Brick/Main.hs)
+
+The kit owns the [player fault fixtures](test/runtime) and the [Brick callback
+probe](brick/test/PasteProbe.hs). Each terminal case waits for takeover, sends
+a successful key, observes its new frame and only then triggers the fault.
+The resize cases first render the updated state successfully at the smaller
+width. Each fatal case checks stderr, status 1, equal before/after `stty -g`,
+screen buffer, cursor visibility and bracketed paste. These checks use a
+connected tmux pane whose output still accepts cleanup sequences. Physical
+terminal loss is outside this test. [Player terminal suite](test/player-runtime.sh) · [Native terminal suite](brick/test/paste.sh)
+
+From a configured demo, run
+`bash mockup/node_modules/@black-belt-badger/tui-mockup-kit/test/player-runtime.sh`.
+From the kit, run `bash brick/test/paste.sh`. The filing demo owns the Find
+miss and subsequent edit or cancel. The replay demo owns Stopped, Incomplete,
+their usage evidence and reset. Those are ordinary interactive states.
