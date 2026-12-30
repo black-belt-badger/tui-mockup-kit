@@ -2,6 +2,8 @@
 
 ## Parked on 31 December 2026
 
+[Filing field test (SEC/EDGAR #76)](https://github.com/black-belt-badger/sec-edgar-brick-demo/issues/76) · [Cloud replay comparison (Ollama #70)](https://github.com/black-belt-badger/ollama-brick-demo/issues/70)
+
 Two independent consumers now use a compact Haskell design to generate TUI Studio YAML, SCXML, a binding manifest and a Markdown guide. The shared player runs the reference interaction offline. Each demo owns its native Brick rendering, domain logic and acceptance scenarios. Across the two demos, 90 comparisons passed between the generated player and the native executables.
 
 The shared contract earned its place when both demos needed identical input dispatch, rendering helpers or terminal cleanup. Later signal investigations improved confidence in the runner while consuming time on repeated demo dependency updates. The final [integration PR #50](https://github.com/black-belt-badger/tui-mockup-kit/pull/50) includes a regression for SIGINT pending on both the caller thread and the process. All 320 disconnect trials exited normally with status 129. The two demos use `81463a6`. The final regression required only tests and documentation.
