@@ -585,9 +585,8 @@ The POSIX Brick runner sends signals and input hangup into Brick's event channel
 A blocking `poll` watches hangup without reading keys, and a pipe wakes it on
 ordinary exit. Vty 6.4 shuts down input before releasing output. If restoring a
 disconnected input fails, the runner releases a surviving display separately.
-On a foreground disconnect, vty-unix 0.2's SIGCONT handler can also write a
-`setTerminalAttributes` diagnostic to a surviving stderr. The parent still
-observes 129. The POSIX signal path has no Windows counterpart in this suite.
+The Linux runner also handles a late Vty resume callback on a disconnected
+input. The POSIX signal path has no Windows counterpart in this suite.
 [Player](player/terminal.mjs) · [Brick lifetime](brick/src/TUI/Mockup/Brick/Lifetime.hs)
 
 The kit owns the [Linux PTY fixture](test/terminal-loss.rb) and the [attached
@@ -640,6 +639,28 @@ checks. The fixed runner also passed 500 consecutive ordinary controlling-PTY
 disconnects and 25 consecutive deferred-delivery cases. At verification, SEC/EDGAR `03f4192` and Ollama `f46a529` both
 still pinned kit `7b3c00b`; this change is confined to the kit.
 [Linux PTY regression](test/terminal-loss.rb) · [Native probe](brick/test/PasteProbe.hs)
+
+### Vty diagnostics on a disconnected input
+
+With Vty 6.4 and vty-unix 0.2.0.0, closing the foreground Linux PTY master
+delivers SIGHUP and SIGCONT. A syscall trace of SEC/EDGAR showed two failed
+`TCSETS` calls. Vty’s SIGCONT callback tried to reapply raw mode. Its signal
+thread received `EIO` and wrote `setTerminalAttributes` to the surviving
+stderr. The shutdown thread later tried to restore shell mode on the same
+descriptor. The existing shutdown path already handled that second failure.
+
+On each Vty startup the kit wraps the installed SIGCONT and SIGWINCH callbacks,
+which share the same raw-mode and redraw action in this backend. If that action
+raises `setTerminalAttributes` with errno `EIO`, the wrapper polls stdin
+without reading. It accepts the failure only when the descriptor reports
+`POLLHUP`. On a live terminal the original error propagates, as do other
+callback errors. The existing SIGHUP path still determines the exit status.
+
+Run `bash brick/test/paste.sh` on Linux. The PTY fixture captures stderr
+separately and checks for a normal exit of 129 on physical disconnect. The
+live control injects the same errno into one real Vty resume callback, checks
+for its diagnostic, sends another key, and verifies tty restoration on quit.
+[Runner](brick/src/TUI/Mockup/Brick/Lifetime.hs) · [PTY regression](test/terminal-loss.rb) · [Live error control](brick/test/paste.sh)
 
 ## Suspending a foreground job and resuming it
 

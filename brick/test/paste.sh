@@ -5,8 +5,12 @@ cd "$(dirname "$0")/../.."
 source test/tmux.sh
 terminal_test_init
 stack build tui-mockup-kit-brick
+link_options=()
+if [[ $(uname -s) == Linux ]]; then
+  link_options=(brick/test/fail-tcsetattr.c -optl-Wl,--wrap=tcsetattr)
+fi
 stack exec -- ghc -threaded -outputdir "$terminal_test_dir" -o "$terminal_test_dir/probe" \
-  -package tui-mockup-kit-brick -package bytestring -package brick -package vty brick/test/PasteProbe.hs
+  -package tui-mockup-kit-brick -package bytestring -package brick -package vty "${link_options[@]}" brick/test/PasteProbe.hs
 start_terminal probe 40 10 "$terminal_test_dir/probe"
 terminal_wait_for '0 paste(s) []'
 terminal_check_takeover
@@ -68,5 +72,25 @@ for fault in input redraw resize; do
 done
 
 terminal_check_signals '0 paste(s) []' "$terminal_test_dir/probe"
-if [[ $(uname -s) == Linux ]]; then ruby test/terminal-loss.rb "$terminal_test_dir/probe"; fi
+if [[ $(uname -s) == Linux ]]; then
+  ruby test/terminal-loss.rb "$terminal_test_dir/probe"
+  marker="$terminal_test_dir/fail-next-tcsetattr"
+  err="$terminal_test_dir/resume.stderr"
+  start_terminal resume-error 100 24 --job-control env MOCKUP_TEST_FAIL_TCSETATTR="$marker" \
+    bash -c 'exec "$1" 2>"$2"' probe "$terminal_test_dir/probe" "$err"
+  terminal_wait_for '0 paste(s) []'
+  : > "$marker"
+  kill -CONT "$(cat "$terminal_tty_dir/pid")"
+  for ((i=0; i<100; i++)); do
+    if grep -Fq 'setTerminalAttributes:' "$err"; then break; fi
+    sleep .05
+  done
+  grep -Fq 'setTerminalAttributes:' "$err"
+  test ! -e "$marker"
+  send_keys a
+  terminal_wait_for 'key=a'
+  send_keys q
+  terminal_wait_for_exit 0
+  echo 'PASS live SIGCONT tcsetattr EIO remains visible and the tty restores'
+fi
 terminal_check_job_control '0 paste(s)' '1 paste(s) [26] key=a' '2 paste(s) [100] key=b' "$terminal_test_dir/probe"

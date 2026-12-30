@@ -3,6 +3,7 @@
 require 'pty'
 require 'io/console'
 require 'timeout'
+require 'tempfile'
 
 def read_frame(io, marker)
   bytes = ''.b
@@ -27,12 +28,14 @@ def check_case(mode, brick, command)
   slave.winsize = screen.winsize = [24, 100]
   original = attributes(slave)
   controlling = %i[foreground_loss deferred_hup].include?(mode)
+  errors = Tempfile.create('terminal-loss-stderr')
   pid = fork do
     Process.setsid
     # Acquire a controlling terminal only for the kernel SIGHUP case.
     File.open(slave.path, 'r+') if controlling
     STDIN.reopen(slave)
     STDOUT.reopen(screen)
+    STDERR.reopen(errors)
     exec({ 'TERM' => 'xterm-256color' }, *command)
   end
 
@@ -82,6 +85,9 @@ def check_case(mode, brick, command)
       end
     end
   end
+  errors.rewind
+  diagnostic = errors.read
+  raise "unexpected stderr for #{mode}: #{diagnostic}" unless diagnostic.empty?
   puts "PASS #{brick ? 'Brick' : 'player'} #{mode} (exit #{expected})"
 ensure
   if pid
@@ -91,6 +97,10 @@ ensure
       # The child exited between the timeout and teardown.
     end
     Process.wait(pid)
+  end
+  if errors
+    errors.close
+    File.unlink(errors.path)
   end
   [input, slave, display, screen].compact.uniq.each { |io| io.close unless io.closed? }
 end

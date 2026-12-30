@@ -11,7 +11,7 @@ import qualified Graphics.Vty as V
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode(..), die, exitWith)
 import System.IO (hIsTerminalDevice, stdin, stdout)
-import TUI.Mockup.Brick.Lifetime (Lifecycle(..), withLifecycleEvents, shutdownTerminal, supportsSuspend, stopProcess, saveInputMode)
+import TUI.Mockup.Brick.Lifetime (Lifecycle(..), withLifecycleEvents, shutdownTerminal, supportsSuspend, stopProcess, saveInputMode, guardVtyResume)
 import TUI.Mockup.Binding (PhysicalKey(..))
 
 data Input = KeyPress V.Key | Paste ByteString
@@ -83,6 +83,7 @@ runTerminal terminal initial = do
           let out = V.outputIface vty
           -- Brick 2.9 runs this hook before the event loop's exception handler.
           size <- liftIO $ (do
+            guardVtyResume
             bounds' <- V.displayBounds out
             V.setMode out V.BracketedPaste True
             pure bounds') `onException` V.shutdown vty

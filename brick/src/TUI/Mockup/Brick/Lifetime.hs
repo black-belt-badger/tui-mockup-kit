@@ -1,5 +1,5 @@
 {-# LANGUAGE CPP #-}
-module TUI.Mockup.Brick.Lifetime (Lifecycle(..), withLifecycleEvents, stopProcess, supportsSuspend, saveInputMode, shutdownTerminal) where
+module TUI.Mockup.Brick.Lifetime (Lifecycle(..), withLifecycleEvents, stopProcess, supportsSuspend, saveInputMode, guardVtyResume, shutdownTerminal) where
 
 import Brick.BChan (BChan)
 import qualified Graphics.Vty as V
@@ -19,6 +19,18 @@ import System.Posix.Types (Fd(..))
 import System.IO (hIsTerminalDevice, stdin, stdout)
 import System.IO.Error (catchIOError)
 import System.Posix.Signals (Handler(Catch), installHandler, raiseSignal, sigHUP, sigSTOP, sigTERM, sigTSTP)
+
+#ifdef linux_HOST_OS
+import Control.Concurrent (readMVar)
+import Control.Exception (mask_)
+import Control.Monad (join, void)
+import Foreign.C.Error (Errno(..), eIO)
+import GHC.IO.Exception (ioe_errno)
+import System.IO.Error (ioeGetLocation)
+import System.Posix.Signals.Exts (continueProcess, windowChange)
+
+foreign import ccall unsafe "mockup_input_hung_up" inputHungUp :: IO CInt
+#endif
 
 foreign import ccall unsafe "mockup_input_sends_sighup" inputSendsHup :: IO CInt
 foreign import ccall safe "mockup_wait_input_hangup" waitInputHangup :: Fd -> CInt -> IO CInt
@@ -52,6 +64,33 @@ saveInputMode = pure (pure ())
 saveInputMode = do
   original <- getTerminalAttributes stdInput
   pure (setTerminalAttributes stdInput original Immediately)
+#endif
+
+-- vty-unix installs the same Catch action for continue and resize. It sets
+-- the raw attributes, then queues ResumeAfterInterrupt. Guard the action on
+-- its own signal thread, where the exception is raised. Vty removes these
+-- handlers on shutdown and installs new ones on each foreground resume.
+guardVtyResume :: IO ()
+#ifdef linux_HOST_OS
+guardVtyResume = mapM_ guard [continueProcess, windowChange]
+  where
+    guard signal = mask_ $ do
+      action <- newEmptyMVar
+      previous <- installHandler signal (Catch (join (readMVar action))) Nothing
+      case previous of
+        Catch poke -> putMVar action (poke `catchIOError` resumeError)
+        _ -> do
+          -- A backend with a different disposition retains its own behavior.
+          void (installHandler signal previous Nothing)
+          putMVar action (raiseSignal signal)
+    resumeError err
+      | ioeGetLocation err == "setTerminalAttributes"
+      , Just eIO == (Errno <$> ioe_errno err) = do
+          lost <- inputHungUp
+          when (lost == 0) (ioError err)
+      | otherwise = ioError err
+#else
+guardVtyResume = pure ()
 #endif
 
 -- Deliver lifecycle events through Brick's event loop. Vty remains the sole

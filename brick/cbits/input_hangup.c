@@ -10,6 +10,17 @@
 #include <sys/ioctl.h>
 #include <sys/sysmacros.h>
 #include <termios.h>
+
+/* POLLHUP identifies a lost peer; POLLNVAL and POLLERR alone do not. */
+int mockup_input_hung_up(void)
+{
+    struct pollfd input = { STDIN_FILENO, 0, 0 };
+    int ready;
+    do {
+        ready = poll(&input, 1, 0);
+    } while (ready < 0 && errno == EINTR);
+    return ready == 1 && (input.revents & POLLHUP) != 0;
+}
 #endif
 
 /* Capture ownership while stdin is live. After hangup tcgetsid can fail.
