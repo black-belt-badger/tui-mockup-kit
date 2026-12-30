@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <poll.h>
+#include <signal.h>
 #include <unistd.h>
 
 #ifdef __linux__
@@ -9,6 +10,15 @@
 #include <sys/sysmacros.h>
 #include <termios.h>
 #endif
+
+/* The RTS handler table may report Default for SIG_IGN inherited at exec. */
+int mockup_sighup_ignored(void)
+{
+    struct sigaction action;
+    if (sigaction(SIGHUP, NULL, &action) == -1)
+        return -1;
+    return action.sa_handler == SIG_IGN;
+}
 
 /* POLLHUP identifies a lost peer; POLLNVAL and POLLERR alone do not. */
 int mockup_tty_hung_up(int fd)

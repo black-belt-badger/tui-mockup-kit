@@ -27,6 +27,7 @@ import Control.Monad (join)
 import System.Posix.Signals.Exts (continueProcess, windowChange)
 #endif
 
+foreign import ccall unsafe "mockup_sighup_ignored" sighupIgnored :: IO CInt
 foreign import ccall unsafe "mockup_tty_hung_up" ttyHungUp :: Fd -> IO CInt
 
 foreign import ccall unsafe "mockup_tty_sends_sighup" ttySendsHup :: Fd -> IO CInt
@@ -130,6 +131,13 @@ withLifecycleEvents lifetime action = do
         bracket (forkIO (watch r `finally` putMVar done ()))
                 (\tid -> fdWrite w "x" >> killThread tid >> takeMVar done)
                 (const (action (Just channel)))
+      installHup = do
+        ignored <- throwErrnoIfMinus1Retry "sigaction(SIGHUP)" sighupIgnored
+        previous <- installHandler sigHUP (Catch onHup) Nothing
+        -- An inherited SIG_IGN need not have an entry in the RTS handler table.
+        pure $ case previous of
+          Default | ignored /= 0 -> Ignore
+          _ -> previous
       restoreHup disposition = void (installHandler sigHUP disposition Nothing)
       finishHup previous inputOwner outputOwner result = do
         inputLost <- (/= 0) <$> ttyHungUp stdInput
@@ -151,7 +159,7 @@ withLifecycleEvents lifetime action = do
               , (outputOwner && inputLost) || (inputOwner && outputLost) -> restoreHup Ignore
             _ -> restoreHup previous
   result <- mask $ \restore -> bracketOnError
-    (installHandler sigHUP (Catch onHup) Nothing) restoreHup $ \previous -> do
+    installHup restoreHup $ \previous -> do
       inputOwner <- (/= 0) <$> ttySendsHup stdInput
       outputOwner <- (/= 0) <$> ttySendsHup stdOutput
       result <- try $ restore $ handler sigTERM (notify (Exit (ExitFailure 143))) $

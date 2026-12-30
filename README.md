@@ -729,6 +729,41 @@ In a temporary build with only the controlling-stdin safeguard disabled, the
 same test observed `WIFSIGNALED` and SIGHUP. The existing runner handles both
 directions. [Reverse regression #35](https://github.com/black-belt-badger/tui-mockup-kit/issues/35)
 
+### Inherited SIGHUP on Brick disconnect
+
+On Linux, both `runTerminal` and `runTerminalSession` preserve the caller
+thread's signal mask. The controlling PTY can close first, while Brick owns
+the signal handler, or second, during caller cleanup. The table gives the
+SIGHUP disposition observed in the caller's `finally` for either choice of
+controlling endpoint (stdin or stdout).
+
+| Inherited SIGHUP | Controlling PTY closes first, either runner | Controlling PTY closes second, executable | Controlling PTY closes second, scoped session |
+|---|---|---|---|
+| Blocked, default | Default | Ignore | Default |
+| Unblocked, ignored | Ignore | Ignore | Ignore |
+| Blocked and ignored | Ignore | Ignore | Ignore |
+
+When the controlling PTY closes first, Brick lets its handler receive the
+kernel HUP before restoring the caller's policy. When it closes second in a
+scoped session with SIGHUP blocked and default, the signal is pending for the
+caller. These trials left it blocked through process exit. Unblocking it
+under the default disposition would terminate the process by signal.
+
+In `63dd7a9`, the Haskell handler table could report Default for an ignore
+disposition inherited across exec. Scoped cleanup then restored the default,
+and the late controlling close killed the probe in both orders when SIGHUP
+was unblocked. Brick now reads the native disposition with `sigaction`
+before installing its handler and preserves the inherited ignore on cleanup.
+
+Run `bash brick/test/paste.sh` on Linux with GNU coreutils. The test sets the
+policy before exec, drives a key through Brick and closes two real PTY masters.
+A separate socket lets the supervisor inspect the caller's kernel mask,
+disposition and pending HUP before takeover, during cleanup and after the
+second close. All 24 combinations passed 20 repetitions each on Linux 6.12,
+with normal exit 129 within eight seconds. At verification the SEC/EDGAR
+and Ollama checkouts pinned kit `63dd7a9`.
+[Supervisor](test/terminal-loss.rb) · [Brick signal lifetime](brick/src/TUI/Mockup/Brick/Lifetime.hs)
+
 ### Player read EIO on input-only disconnect
 
 On Linux 6.12 with Node 24, the player sometimes printed `read EIO` and exited

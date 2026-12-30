@@ -10,7 +10,7 @@ import Control.Concurrent (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (finally)
 import Control.Monad (unless)
 import System.Environment (getExecutablePath)
-import System.IO (hClose, hFlush, hGetChar, hIsTerminalDevice, hPutStrLn, stderr, stdout)
+import System.IO (Handle, hClose, hFlush, hGetChar, hIsTerminalDevice, hPutStrLn, stderr, stdout)
 import System.Posix.IO (fdToHandle)
 import System.Posix.Process (executeFile)
 import System.Posix.Signals (Handler(Catch, Default, Ignore), addSignal, blockSignals, emptySignalSet,
@@ -47,6 +47,8 @@ main = do
           outputLive <- hIsTerminalDevice stdout
           hPutStrLn (if outputLive then stdout else stderr) "caller unmasked SIGHUP"
         _ -> fail "caller's SIGHUP disposition changed"
+    ["--inspect-hup"] -> observeCaller run
+    ["--inspect-scoped-hup"] -> observeCaller (runTerminalSession probe initial)
     ["--late-hup"] -> run `finally` waitForControllingClose
     ["--custom-hup"] -> do
       arrived <- newEmptyMVar
@@ -77,14 +79,29 @@ main = do
       | otherwise = draw size state
 
 #ifdef linux_HOST_OS
--- Hold the process in caller cleanup while the supervisor closes the remaining PTY.
+-- The supervisor reads the kernel's signal state while the bound main thread
+-- is at each checkpoint. fd 3 stays live across both real PTY closes.
+checkpoint :: Handle -> String -> IO ()
+checkpoint control marker = do
+  hPutStrLn control marker
+  hFlush control
+  ack <- hGetChar control
+  unless (ack == 'x') (fail ("missing acknowledgement for " ++ marker))
+
+observeCaller :: IO () -> IO ()
+observeCaller action = do
+  control <- fdToHandle 3
+  checkpoint control "before takeover"
+  action `finally` do
+    checkpoint control "caller cleanup pending"
+    checkpoint control "second master closed"
+    hClose control
+    hPutStrLn stderr "caller cleanup finished"
+
 waitForControllingClose :: IO ()
 waitForControllingClose = do
   control <- fdToHandle 3
-  hPutStrLn control "caller cleanup pending"
-  hFlush control
-  ack <- hGetChar control
-  unless (ack == 'x') (fail "expected controlling PTY close acknowledgement")
+  checkpoint control "caller cleanup pending"
   hClose control
   hPutStrLn stderr "caller cleanup finished"
 #endif

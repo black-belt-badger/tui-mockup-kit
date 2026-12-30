@@ -68,17 +68,41 @@ ensure
   end
 end
 
-def check_case(mode, brick, command, controller: nil)
+# Read the bound caller thread's mask and process disposition without changing
+# them. SigPnd and ShdPnd cover thread-local and process-directed pending HUP.
+def hup_state(pid)
+  fields = File.read("/proc/#{pid}/status").scan(/^(SigBlk|SigIgn|SigCgt|SigPnd|ShdPnd):\s*(\h+)$/).to_h
+  bits = ->(field) { Integer(fields.fetch(field), 16) }
+  disposition = if bits.call('SigIgn').odd?
+                  :ignore
+                elsif bits.call('SigCgt').odd?
+                  :catch
+                else
+                  :default
+                end
+  [bits.call('SigBlk'), disposition, (bits.call('SigPnd') | bits.call('ShdPnd')).odd?]
+end
+
+def assert_hup_state(pid, label, mask, disposition, pending: nil)
+  observed = hup_state(pid)
+  expected = [mask, disposition]
+  expected << pending unless pending.nil?
+  return if observed.take(expected.size) == expected
+  raise "#{label}: SIGHUP state #{observed}, expected #{expected}"
+end
+
+def check_case(mode, brick, command, controller: nil, inherited: nil)
   both = %i[input_first output_first concurrent].include?(mode)
   input, slave = PTY.open
   reset_write = mode == :lose_output_during_reset
   reset_input = mode == :lose_input_during_restore
   read_error = %i[early_input_eio live_input_eio].include?(mode)
   write_probe = %i[output_redraw live_output_eio].include?(mode)
-  gated = read_error || write_probe || reset_write || reset_input || mode == :late_controlling_hup
+  caller_gate = %i[early_controlling_hup late_controlling_hup].include?(mode)
+  gated = read_error || write_probe || reset_write || reset_input || caller_gate
   if gated
     # The caller reports readiness on fd 3 because either tty may be gone.
-    child_control, parent_control = mode == :late_controlling_hup ? UNIXSocket.pair : IO.pipe
+    child_control, parent_control = caller_gate ? UNIXSocket.pair : IO.pipe
     child_control.nonblock = false
   end
   separate_display = both || gated || %i[input_loss deferred_hup output_loss foreground_output_loss].include?(mode)
@@ -92,7 +116,8 @@ def check_case(mode, brick, command, controller: nil)
   controller = :output if mode == :foreground_output_loss
   control_slave = { input: slave, output: screen }[controller]
   label = (both || controller) ? "#{mode} (ctty=#{controller || 'none'})" : mode
-  label = "#{label} #{command.last}" if mode == :late_controlling_hup
+  label = "#{label} #{command.last}" if caller_gate
+  label = "#{label} inherited=#{inherited}" if inherited
   errors = Tempfile.create('terminal-loss-stderr')
   pid = fork do
     Process.setsid
@@ -109,6 +134,16 @@ def check_case(mode, brick, command, controller: nil)
     exec(env, *command, extra_fds)
   end
 
+  if inherited
+    read_frame(parent_control, 'before takeover')
+    mask, disposition, pending = hup_state(pid)
+    blocked = inherited != :ignored
+    ignored = inherited != :blocked
+    unless mask.odd? == blocked && disposition == (ignored ? :ignore : :default) && !pending
+      raise "#{label}: unexpected initial SIGHUP state #{[mask, disposition, pending]}"
+    end
+    parent_control.write('x')
+  end
   first = read_frame(display, brick ? '0 paste(s)' : 'Ready for input')
   check_modes(first, true)
   raise 'expected changed tty attributes' if attributes(slave) == original
@@ -156,12 +191,31 @@ def check_case(mode, brick, command, controller: nil)
                input.close
                parent_control.write('x')
                129
-             when :late_controlling_hup
-               first_master, controlling_master = controller == :input ? [display, input] : [input, display]
+             when :early_controlling_hup, :late_controlling_hup
+               controlling, peer = controller == :input ? [input, display] : [display, input]
+               late = mode == :late_controlling_hup
+               first_master, second_master = late ? [peer, controlling] : [controlling, peer]
                first_master.close
                read_frame(parent_control, 'caller cleanup pending')
-               controlling_master.close
+               if inherited
+                 cli_guard = late && command.last == '--inspect-hup'
+                 returned = (ignored || cli_guard) ? :ignore : :default
+                 assert_hup_state(pid, label, mask, returned, pending: false)
+               end
+               second_master.close
                parent_control.write('x')
+               if inherited
+                 read_frame(parent_control, 'second master closed')
+                 # A blocked default HUP arriving in scoped cleanup belongs
+                 # to the caller. A blocked ignored signal may also be queued.
+                 pending = if late && blocked
+                             true if returned == :default
+                           else
+                             false
+                           end
+                 assert_hup_state(pid, label, mask, returned, pending: pending)
+                 parent_control.write('x')
+               end
                129
              when :input_first
                input.close
@@ -211,7 +265,7 @@ def check_case(mode, brick, command, controller: nil)
   end
   if command.include?('--defer-hup') && display.closed?
     raise "missing caller cleanup or unexpected stderr: #{diagnostic}" unless diagnostic == "caller unmasked SIGHUP\n"
-  elsif mode == :late_controlling_hup
+  elsif caller_gate
     raise "unexpected caller stderr: #{diagnostic}" unless diagnostic == "caller cleanup finished\n"
   elsif mode == :live_input_eio
     raise "missing read EIO diagnostic: #{diagnostic}" unless diagnostic.include?('fixture read EIO')
@@ -276,4 +330,17 @@ if brick
   # generates the HUP that the caller will unmask after runTerminal.
   check_case(:lose_output_during_reset, true, command + ['--defer-hup'], controller: :output)
   check_case(:lose_input_during_restore, true, command + ['--defer-hup'], controller: :input)
+
+  # GNU env sets the policy before exec. All new RTS threads inherit the mask.
+  policies = {
+    blocked: %w[--default-signal=HUP --block-signal=HUP],
+    ignored: %w[--default-signal=HUP --ignore-signal=HUP],
+    blocked_ignored: %w[--ignore-signal=HUP --block-signal=HUP],
+  }
+  policies.each do |policy, options|
+    %i[input output].product(%i[early_controlling_hup late_controlling_hup],
+                             %w[--inspect-hup --inspect-scoped-hup]).each do |controller, mode, probe|
+      check_case(mode, true, ['env', *options, *command, probe], controller: controller, inherited: policy)
+    end
+  end
 end
