@@ -310,3 +310,13 @@ SCXML session untouched. `waitForExit(code, description)` also checks that the
 program restored the terminal settings. Each demo owns its viewport sizes, key
 sequences and evidence. Filing checks the accession, draft and document fields.
 Replay compares visible phrases and itemized costs and checks the ending reached.
+
+Both demos verified this API at kit commit `b40d28ed6c94613c47485731fedc9d01a746d56b`.
+The [filing suite](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/f2e38002adda3e11503b405175cdcd04701ad0d3/mockup/brick-traces.mjs)
+passed its six archived traces at 40×10, 80×16 and 132×15. The
+[replay suite](https://github.com/black-belt-badger/ollama-brick-demo/blob/d0cf7a623ad1ce9aa1158d778c0e0abe6f26fb05/mockup/brick-replay.mjs)
+passed all nine route/ending combinations at 40×12, 80×16 and 132×20.
+Both passed in color and with `NO_COLOR=1`, including their native-only paste,
+resize and interrupt probes. An intentional frame assertion failure retained
+the assertion cause and captured frame, cleaned up the temporary directory
+and allowed a fresh session to start and exit normally.
