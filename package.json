@@ -1,0 +1,12 @@
+{
+  "name": "@black-belt-badger/tui-mockup-kit",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": "./player/preview.mjs",
+  "files": ["player", "test/contract.mjs"],
+  "engines": {"node": ">=22.12"},
+  "peerDependencies": {"tui-studio": "1.0.0"},
+  "dependencies": {"@tinyactors/scxmljs": "0.6.0"}
+}
