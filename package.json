@@ -1,11 +1,11 @@
 {
   "name": "@black-belt-badger/tui-mockup-kit",
-  "version": "0.1.0",
+  "version": "0.6.0",
   "private": true,
   "license": "MIT",
   "type": "module",
-  "exports": "./player/preview.mjs",
-  "files": ["player", "test/contract.mjs"],
+  "exports": {".": "./player/preview.mjs", "./testing": "./test/player.mjs", "./testing/brick": "./test/brick.mjs"},
+  "files": ["cli", "player", "test/contract.mjs", "test/player.mjs", "test/brick.mjs", "test/launcher.sh", "test/tmux.sh", "test/tty-run.sh", "test/player-startup.sh", "test/player-runtime.sh", "test/terminal-loss.rb", "test/runtime"],
   "engines": {"node": ">=22.12"},
   "peerDependencies": {"tui-studio": "1.0.0"},
   "dependencies": {"@tinyactors/scxmljs": "0.6.0"}
