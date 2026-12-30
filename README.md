@@ -445,7 +445,11 @@ then one row in separate round trips, send keys and paste at each warning,
 and compare the complete restored frame. The demos supply input meaningful
 on their current screen. They also launch the player undersized and check
 Ctrl+C, status 130 and tty restoration. The [neutral Brick probe](brick/test/paste.sh)
-runs the same round trips with observable key and paste callbacks.
+runs the same round trips with observable key and paste callbacks. Native demo
+traces use [`checkResizeRecovery`](test/brick.mjs) with the reference bundle’s
+minimum. Each demo supplies its keys, pasted text and recovered-screen check.
+The helper sends suppressed input only to the native terminal and leaves the
+reference session on the active scene.
 
 Find's query and selected filing belong in the filing tests. The paused route,
 partial reply, ending progress and next user-selected ending belong in the

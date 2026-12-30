@@ -66,12 +66,28 @@ export async function createBrickRunner({ root, executable, args, manifest = joi
       }
       throw new Error(description + '\nLast terminal frame:\n' + frame, { cause: lastError });
     }
+    // Drive only the native terminal while blocked. The reference stays on the
+    // current scene; the caller checks the recovered app at its compact size.
+    async function checkResizeRecovery({ keys, pasted, checkRestored }) {
+      const { cols, rows } = player.minimum;
+      for (const [width, height] of [[cols - 1, rows], [cols, rows - 1]]) {
+        resize(width, height);
+        await waitFor(frame => {
+          const lines = frame.split('\n').map(line => line.trim()).filter(Boolean);
+          assert.deepEqual(lines, ['Resize to ' + cols + 'x' + rows, 'Ctrl+C exits']);
+        }, 'Size guard at ' + width + 'x' + height);
+        for (const key of keys) sendKey(key);
+        paste(pasted);
+        resize(cols, rows);
+        await checkRestored();
+      }
+    }
     try {
       session = await player.start();
       tmux('new-session', '-d', '-s', 'app', '-x', String(width), '-y', String(height),
         '-c', root, 'bash', '-c', launch, 'brick-test', program, ...args);
       await scenario({
-        session, sendKey, paste, resize, waitFor,
+        session, sendKey, paste, resize, waitFor, checkResizeRecovery,
         async press(key) {
           sendKey(key);
           await player.press(session, key);
