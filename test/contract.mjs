@@ -57,6 +57,8 @@ test('reject inconsistent bundles before taking over a terminal', async t => {
   await reject(s => s.keys[0].event = 'missing', /Unknown key or event/);
   await reject(s => s.keys = [], /Missing event binding/);
   await reject(s => s.paste = 'text', /paste policy/);
+  await reject(s => s.paste = 'keys', /paste policy/);
+  await reject(s => s.keys.push({ key: 'text', event: s.keys[0].event }), /key payload/);
   await reject((s, v) => v.name = 'missing', /Missing view/);
   await reject((s, v) => s.views.push(v), /shadowed viewport/);
   await reject((s, v) => v.slots[0].source = 'missing', /Unknown field/);
@@ -109,4 +111,37 @@ test('unmapped input preserves the session and a new session starts independentl
   assert.deepEqual(fresh.activeStateIds(), initialStates);
   assert.deepEqual(fresh.snapshot(), initialData);
   assert.deepEqual(session.activeStateIds(), advancedStates);
+});
+
+test('paste uses only the text fallback of the active scene', async t => {
+  const { dir, spec, load } = fixture(t);
+  const template = spec.scenes[0].views.at(-1).name;
+  const views = [{ name: template, slots: [] }];
+  const shortcut = { key: '!', event: 'switch' };
+  const keys = [shortcut, { key: 'text', event: 'append', sendKey: true }];
+  // Both scenes have exactly the same bindings. Only their paste policy differs.
+  spec.scenes = ['field', 'other'].map((state, index) => ({
+    state, keys, views, paste: index === 0 ? 'text' : 'ignore',
+  }));
+  writeFileSync(join(dir, spec.chart), `<scxml xmlns="http://www.w3.org/2005/07/scxml" version="1.0" initial="field">
+    <datamodel><data id="value" expr="''"/></datamodel>
+    ${spec.scenes.map(({ state }) => `<state id="${state}">
+      <transition event="switch" target="${state === 'field' ? 'other' : 'field'}"/>
+      <transition event="append"><assign location="value" expr="value + _event.data"/></transition>
+    </state>`).join('\n')}
+  </scxml>`);
+  const player = await load();
+  const s = await player.start();
+  t.after(() => s.dispose());
+  for (const key of ['A', '!', ' ', 'tab', 'enter', 'escape', '\n', 'κ', 'BC', 'z'])
+    await player.press(s, key, { paste: true });
+  assert.equal(s.activeStateIds().at(-1), 'field');
+  assert.equal(s.snapshot().value, 'A! z');
+  await player.press(s, '!');
+  assert.equal(s.activeStateIds().at(-1), 'other');
+  for (const key of ['!', 'x']) await player.press(s, key, { paste: true });
+  assert.equal(s.activeStateIds().at(-1), 'other');
+  assert.equal(s.snapshot().value, 'A! z');
+  await player.press(s, 'x');
+  assert.equal(s.snapshot().value, 'A! zx');
 });

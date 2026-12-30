@@ -9,6 +9,7 @@ author: Marek Dudek
 maintainer: Marek Dudek
 category: User Interfaces
 build-type: Simple
+extra-source-files: test/PasteProbe.hs, test/paste.sh
 
 library
   exposed-modules: TUI.Mockup.Brick
