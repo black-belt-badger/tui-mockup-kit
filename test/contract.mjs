@@ -4,6 +4,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from '
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { loadPlayer } from '../player/preview.mjs';
+import { loadTestBundle } from './player.mjs';
 
 const generated = process.env.MOCKUP_BUNDLE_DIR;
 
@@ -64,4 +65,48 @@ test('reject inconsistent bundles before taking over a terminal', async t => {
   const path = join(dir, spec.chart);
   writeFileSync(path, readFileSync(path, 'utf8').replace('</scxml>', '<script/></scxml>'));
   await reject(() => {}, /Unsupported chart element/);
+});
+
+test('projection selects the first fitting authored view and preserves the session', async t => {
+  const bundle = await loadTestBundle(join(generated, 'bindings.json'));
+  const session = await bundle.start(t);
+  const active = [...session.activeStateIds()];
+  const data = structuredClone(session.snapshot());
+  const scene = bundle.manifest.scenes.find(s => s.state === active.at(-1));
+  const views = scene.views.map(view => bundle.screens.get(view.name));
+  const widths = new Set(), heights = new Set();
+  for (const { viewport: { cols, rows } } of views) {
+    widths.add(cols - 1).add(cols);
+    heights.add(rows - 1).add(rows);
+    bundle.assertFrame(session, cols, rows);
+  }
+  for (const width of widths) {
+    for (const height of heights) {
+      const expected = views.find(({ viewport }) => viewport.cols <= width && viewport.rows <= height);
+      const screen = bundle.project(session, width, height);
+      assert.equal(screen?.name ?? null, expected?.name ?? null, `${width}x${height}`);
+      assert.deepEqual(session.activeStateIds(), active);
+      assert.deepEqual(session.snapshot(), data);
+    }
+  }
+});
+
+test('unmapped input preserves the session and a new session starts independently', async t => {
+  const bundle = await loadTestBundle(join(generated, 'bindings.json'));
+  const session = await bundle.start(t);
+  const initialStates = [...session.activeStateIds()];
+  const initialData = structuredClone(session.snapshot());
+  await bundle.press(session, 'f12');
+  assert.deepEqual(session.activeStateIds(), initialStates);
+  assert.deepEqual(session.snapshot(), initialData);
+
+  // The contract fixture supplies a non-payload shortcut to another playable scene.
+  const scene = bundle.manifest.scenes.find(s => s.state === initialStates.at(-1));
+  await bundle.press(session, scene.keys.find(key => !key.sendKey).key);
+  const advancedStates = [...session.activeStateIds()];
+  assert.notDeepEqual(advancedStates, initialStates);
+  const fresh = await bundle.start(t);
+  assert.deepEqual(fresh.activeStateIds(), initialStates);
+  assert.deepEqual(fresh.snapshot(), initialData);
+  assert.deepEqual(session.activeStateIds(), advancedStates);
 });

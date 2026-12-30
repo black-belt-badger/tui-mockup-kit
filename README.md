@@ -103,3 +103,12 @@ From the demo root, source the installed kit's `test/tmux.sh` in Bash and call `
 | `terminal_wait_for 'status=0'` and `cmp "$terminal_tty_dir/before" "$terminal_tty_dir/after"` | Expected exit status and whether to assert tty restoration. Each session gets its own snapshots. |
 
 SEC/EDGAR chooses filing lookup inputs and expected rows. Ollama chooses replay routes, costs, endings and the screens that must show its offline marker. Both demos choose the terminal sizes and expected rendering at those sizes.
+
+## Testing a player bundle
+
+The `/testing` npm entry point exports `loadTestBundle(manifestPathOrFileURL)`. A demo can call `start(t)` with its Node test context to create a fresh session that is disposed after the test. The bundle exposes the usual `press` and `project` operations and a map of independently compiled Studio screens keyed by name.
+
+- `assertFrame(session, cols, rows)` checks an exact authored viewport and returns its screen and monochrome lines. It compares those lines with the underlying cells and checks for escape characters.
+- `assertStudioSnapshot(screen, name)` compares the projected ANSI with the named Studio reference. Omit the name to compare with the reference for the projected view. Each demo chooses the session steps and frames where exact equality is expected.
+
+The shared `test/contract.mjs` also probes the opening scene at and just below the board's authored widths and heights. It checks view priority, the too-small result, and preservation of chart state and data during projection. It also checks unmapped input and independent sessions. Each demo tests its own layout cutoffs in the context of a task and owns its expected labels, values, and interaction traces.
