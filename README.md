@@ -598,3 +598,10 @@ tmux checks emulator state and pastes into the returned shell. The split-PTY
 fixture checks the reset bytes on the output wire. Filing selection, Find
 drafts, replay routes and endings remain in their demo suites. Neither demo
 defines an application action for terminal loss.
+
+Both demos pin kit `b77d4a4c2db93de774e3359473cc75c32cf9a2a8` for Stack
+and npm. Their local CI rebuilt all four generated artifacts byte-for-byte.
+Both launchers and both native executables passed the attached signal checks.
+The six filing scenarios and nine replay route/ending combinations passed
+against the generated reference at three sizes in color and monochrome.
+[SEC/EDGAR verification](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/e159b31d905420353918bfbbb77fc601f6e4cb19/docs/binding-manifest.md#losing-the-terminal) · [Ollama verification](https://github.com/black-belt-badger/ollama-brick-demo/blob/8daa5191540e6b252004633e8ade64011a990f00/docs/binding-manifest.md#losing-the-terminal)
