@@ -60,6 +60,18 @@ Count with `wc -l` on those six source files, including comments, signatures, bl
 
 EDGAR still assembles its list and comparison panes, resolves first matches and restores selection through shallow history. Ollama still chooses when cloud review is required, appends the final fragment and calculates ending progress. Each demo's build regenerates the same four reviewed artifacts.
 
+### Ownership of the responsive Studio layouts
+
+Both `design/Studio.hs` modules assemble a board from the Haskell model. They share `quote` for single-line YAML scalars, `text`, `foreground`, ordered `bar` fields, `Viewport`, and the board and frame header helpers. The player selects the first authored view that fits the terminal, then fills its declared slots. The demos supply the view order and the meaning of each slot.
+
+| Layout decision | SEC/EDGAR | Ollama |
+| --- | --- | --- |
+| Template generation | Six 80×16 frames plus one 132×15 split and one 40×10 card. Six scenes share eight templates through 18 view references. | Seventeen route/page scenes each emit an 80×16 standard, 132×20 wide and 40×12 compact frame. All 51 references name distinct templates. |
+| Model to content | Typed fields determine column values and widths. The authored filing pair drives comparison fragments. Find keeps selected context in a compact card. | Route and page determine prompt, reply, evidence and cost copy. Wide adds an inspector and ending flags. Compact splits the available keys over footer bars. |
+| Live projection | YAML aliases reuse static structure. Manifest slots select rows, copy panes and fill the query or miss hint. | One naming function connects board variants to manifest views and slots for reply, progress and endings tried. |
+
+Keep both view generators local. The remaining textual overlap is chiefly indentation and declarations for panes, children, borders and padding. The filing split fixes the results pane width and uses the remaining space for detail. The replay split gives the conversation flexible width and fixes the inspector width. The existing primitive emitters leave those distinct decisions visible. Revisit a small, format-only pane or child-list emitter if the same structure needs the same fix in both demos. Preserve ordered YAML, aliases, node IDs and rendered cells when evaluating such a change. [Filing generator](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/e787b594a8cdfc35780a11008961e8b53bcf160c/design/Studio.hs) · [Replay generator](https://github.com/black-belt-badger/ollama-brick-demo/blob/8ea33e60331440ccfa29f150ca68ecded534707f/design/Studio.hs)
+
 ## Generating binding manifests and user guides
 
 Both applications start with ordered bindings between a key and a mode-specific action. Version 0.1.2.0 shares that pair as `BindingOf key action`. Each demo supplies its own action GADT, so a change can still fail to typecheck when an action belongs to a different mode.
