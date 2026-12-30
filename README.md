@@ -942,6 +942,33 @@ On Linux 6.12.122 all 16 passed 20 times each (320 normal exits with status 129)
 At verification SEC/EDGAR `abc9f42` and Ollama `1671c69` pinned kit `9bc5449`.
 [Native caller](brick/test/hup-action-mask.c) · [Cleanup checkpoints](brick/test/PasteProbe.hs) · [PTY assertions](test/terminal-loss.rb)
 
+### Native SA_SIGINFO distinguishes SIGHUP sources
+
+A Linux caller installed a three-argument SIGHUP handler with `sigaction`.
+Both Brick entry points restored the original `sa_sigaction` pointer,
+`SA_SIGINFO | SA_RESTART`, and the exact action mask `{SIGUSR1, SIGTERM}`
+before caller cleanup. The probe checked the action again after delivery.
+On every invocation the callback checked `si_signo == SIGHUP`, read
+`si_code` from its own `siginfo_t`, and verified that SIGUSR1 and SIGTERM
+were blocked while it ran.
+
+| First PTY master closed | Deliveries observed by the restored callback | Normal exit 129 |
+|---|---|---:|
+| Controlling terminal | Brick consumed the physical hangup. The supervisor then sent SIGHUP with `kill`, and the callback reported `SI_USER`. | 160/160 |
+| Other terminal | Closing the controlling terminal in caller cleanup produced `SI_KERNEL`. After observing that callback, the supervisor sent a second SIGHUP. The same callback reported `SI_USER`. | 160/160 |
+
+Every `SI_USER` delivery carried the supervisor's PID and real UID. With
+SIGHUP initially blocked, a late kernel hangup stayed pending until the
+caller enabled delivery. The supervisor checked the complete callback
+record, the caller thread's restored signal mask, and the child's wait status.
+
+Run `bash brick/test/paste.sh` on Linux. Its 16 cases cover both runners,
+stdin or stdout as controlling terminal, both close orders, and SIGHUP
+initially blocked or unblocked. On Linux 6.12.122 all 16 passed 20 times
+each. The runner from `c91d267` handled these cases without modification.
+At verification SEC/EDGAR `7e6b197` and Ollama `571ec19` pinned that revision.
+[Native callback](brick/test/hup-action-mask.c) · [Caller checkpoints](brick/test/PasteProbe.hs) · [PTY assertions](test/terminal-loss.rb)
+
 ### Player read EIO on input-only disconnect
 
 On Linux 6.12 with Node 24, the player sometimes printed `read EIO` and exited

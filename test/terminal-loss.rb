@@ -138,6 +138,16 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
   info_once = %w[--info-once-hup --info-once-scoped-hup].include?(command.last)
   once = info_once || %w[--once-hup --once-scoped-hup].include?(command.last)
   info = info_once || %w[--info-hup --info-scoped-hup].include?(command.last)
+  native_records = case command.last
+                   when '--native-info-hup', '--native-info-scoped-hup'
+                     records = []
+                     records << "SIGHUP SI_KERNEL\n" if mode == :late_controlling_hup
+                     records << "SIGHUP SI_USER from supervisor\n"
+                   when '--native-hup', '--native-scoped-hup'
+                     ["caller handled SIGHUP\n"]
+                   else
+                     []
+                   end
   if inherited
     read_frame(parent_control, 'before takeover')
     mask, disposition, pending = hup_state(pid)
@@ -240,10 +250,21 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
                  Process.kill('HUP', pid) if custom && !late
                  parent_control.write('x')
                  if custom
-                   if %w[--native-hup --native-scoped-hup].include?(command.last)
+                   unless native_records.empty?
                      read_frame(parent_control, 'native delivery enabled')
-                     Timeout.timeout(8) do
-                       sleep 0.001 until File.size?(errors.path)
+                     native_records.each_index do |i|
+                       # Only send a follow-up HUP after observing the first callback.
+                       Process.kill('HUP', pid) if i.positive?
+                       records = Timeout.timeout(8) do
+                         loop do
+                           lines = File.binread(errors.path).lines
+                           break lines if lines.size > i
+                           sleep 0.001
+                         end
+                       end
+                       unless records == native_records.take(i + 1)
+                         raise "#{label}: unexpected native delivery #{records.inspect}"
+                       end
                      end
                      parent_control.write('x')
                    end
@@ -329,7 +350,8 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
     raise "missing caller cleanup or unexpected stderr: #{diagnostic}" unless diagnostic == "caller unmasked SIGHUP\n"
   elsif caller_gate
     callback_count = info && !once ? 2 : 1
-    expected_log = callback_record * callback_count + "caller cleanup finished\n"
+    callbacks = native_records.empty? ? callback_record * callback_count : native_records.join
+    expected_log = callbacks + "caller cleanup finished\n"
     raise "#{label}: unexpected caller stderr: #{diagnostic}" unless diagnostic == expected_log
   elsif mode == :live_input_eio
     raise "missing read EIO diagnostic: #{diagnostic}" unless diagnostic.include?('fixture read EIO')
@@ -408,7 +430,8 @@ if brick
     probes = if %i[custom blocked_custom].include?(policy)
                %w[--custom-hup --custom-scoped-hup --once-hup --once-scoped-hup
                   --info-hup --info-scoped-hup --info-once-hup --info-once-scoped-hup
-                  --mask-hup --mask-scoped-hup --native-hup --native-scoped-hup]
+                  --mask-hup --mask-scoped-hup --native-hup --native-scoped-hup
+                  --native-info-hup --native-info-scoped-hup]
              else
                %w[--inspect-hup --inspect-scoped-hup]
              end

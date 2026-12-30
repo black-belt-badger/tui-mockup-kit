@@ -69,6 +69,8 @@ main = do
     ["--mask-scoped-hup"] -> observeMaskedCaller scoped
     ["--native-hup"] -> observeNativeCaller run
     ["--native-scoped-hup"] -> observeNativeCaller scoped
+    ["--native-info-hup"] -> observeNativeInfoCaller run
+    ["--native-info-scoped-hup"] -> observeNativeInfoCaller scoped
     ["--scoped-hup"] -> scoped `finally` do
       -- This caller continues after the session and chooses its own policy.
       previous <- installHandler sigHUP Ignore Nothing
@@ -175,12 +177,19 @@ observeMaskedCaller action = do
 foreign import ccall unsafe "probe_install_native_hup" installNativeHup :: IO CInt
 foreign import ccall unsafe "probe_native_hup_matches" nativeHupMatches :: IO CInt
 
-observeNativeCaller :: IO () -> IO ()
-observeNativeCaller action = do
-  _ <- throwErrnoIfMinus1Retry "install native SIGHUP" installNativeHup
+foreign import ccall unsafe "probe_install_native_info_hup" installNativeInfoHup :: IO CInt
+foreign import ccall unsafe "probe_native_info_hup_matches" nativeInfoHupMatches :: IO CInt
+
+observeNativeCaller, observeNativeInfoCaller :: IO () -> IO ()
+observeNativeCaller = observeNativeAction installNativeHup nativeHupMatches
+observeNativeInfoCaller = observeNativeAction installNativeInfoHup nativeInfoHupMatches
+
+observeNativeAction :: IO CInt -> IO CInt -> IO () -> IO ()
+observeNativeAction install inspect action = do
+  _ <- throwErrnoIfMinus1Retry "install native SIGHUP" install
   let verify = do
         members <- hupActionMask
-        matches <- throwErrnoIfMinus1Retry "inspect native SIGHUP" nativeHupMatches
+        matches <- throwErrnoIfMinus1Retry "inspect native SIGHUP" inspect
         unless (matches == 1 && members == sort [sigUSR1, sigTERM]) $
           fail ("native SIGHUP action mismatch: handler/flags=" ++ show matches ++ " mask=" ++ show members)
   verify
