@@ -68,12 +68,14 @@ ensure
   end
 end
 
-# The caller samples its own thread mask. Only disposition and pending HUP
-# are read externally while the acknowledgement holds the caller in cleanup.
-def checkpoint_mask(control, marker)
+# The caller samples its own mask and pending SIGINT before waiting for
+# acknowledgement. The supervisor checks SIGHUP separately.
+def checkpoint_mask(control, marker, pending_int)
   line = Timeout.timeout(8) { control.gets }
-  match = /\A(\d+) #{Regexp.escape(marker)}\n\z/.match(line)
+  match = /\A(\d+) INT=(pending|clear) #{Regexp.escape(marker)}\n\z/.match(line)
   raise "expected mask and #{marker.inspect}, received #{line.inspect}" unless match
+  expected = pending_int ? 'pending' : 'clear'
+  raise "#{marker}: expected SIGINT #{expected}, saw #{match[2]}" unless match[2] == expected
   Integer(match[1], 10)
 end
 
@@ -98,7 +100,8 @@ def assert_hup_state(pid, label, observed_mask, mask, disposition, pending: nil)
         "expected mask #{mask}, handler #{disposition}, pending #{pending.inspect}"
 end
 
-def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup: false, initial_mask: nil)
+def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup: false,
+               initial_mask: nil, pending_int: false)
   both = %i[input_first output_first concurrent].include?(mode)
   input, slave = PTY.open
   reset_write = mode == :lose_output_during_reset
@@ -126,6 +129,8 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
   label = "#{label} #{command.last}" if caller_gate
   label = "#{label} inherited=#{inherited}" if inherited
   label = "#{label} initial_mask=0x#{initial_mask.to_s(16)}" if initial_mask
+  label = "#{label} pending SIGINT" if pending_int
+  read_mask = ->(marker) { checkpoint_mask(parent_control, marker, pending_int) }
   errors = Tempfile.create('terminal-loss-stderr')
   pid = fork do
     Process.setsid
@@ -160,7 +165,7 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
                      []
                    end
   if inherited
-    mask = checkpoint_mask(parent_control, 'before takeover')
+    mask = read_mask.call('before takeover')
     if initial_mask && mask != initial_mask
       raise "#{label}: before takeover expected full mask #{initial_mask}, saw #{mask}"
     end
@@ -231,7 +236,7 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
                late = mode == :late_controlling_hup
                first_master, second_master = late ? [peer, controlling] : [controlling, peer]
                first_master.close
-               observed = checkpoint_mask(parent_control, 'caller cleanup pending')
+               observed = read_mask.call('caller cleanup pending')
                if inherited
                  cli_guard = late && command.last == '--inspect-hup'
                  returned = cli_guard && disposition == :default ? :ignore : disposition
@@ -243,7 +248,7 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
                second_master.close
                parent_control.write('x')
                if inherited
-                 observed = checkpoint_mask(parent_control, 'second master closed')
+                 observed = read_mask.call('second master closed')
                  if command.last == '--checkpoint-window-hup'
                    live = Integer(File.read("/proc/#{pid}/status")[/^SigBlk:\s*(\h+)$/, 1], 16)
                    int_bit = 1 << (Signal.list.fetch('INT') - 1)
@@ -272,7 +277,7 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
                  parent_control.write('x')
                  if custom
                    unless native_records.empty?
-                     observed = checkpoint_mask(parent_control, 'native delivery enabled')
+                     observed = read_mask.call('native delivery enabled')
                      # The caller temporarily unblocks only HUP to receive its callback.
                      delivery_mask = mask & ~(1 << (Signal.list.fetch('HUP') - 1))
                      unless observed == delivery_mask
@@ -294,14 +299,14 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
                      end
                      parent_control.write('x')
                    end
-                   observed = checkpoint_mask(parent_control, 'callback completed')
+                   observed = read_mask.call('callback completed')
                    assert_hup_state(pid, label, observed, mask, once ? :default : :catch, pending: false)
                    if info && !once
                      # The first delivery is acknowledged before sending another
                      # ordinary signal, which could otherwise coalesce with it.
                      Process.kill('HUP', pid)
                      parent_control.write('x')
-                     observed = checkpoint_mask(parent_control, 'callback completed')
+                     observed = read_mask.call('callback completed')
                      assert_hup_state(pid, label, observed, mask, :catch, pending: false)
                    end
                    if second_hup
@@ -406,15 +411,18 @@ end
 
 # Start all RTS threads with a known mask. Assert its exact value before
 # takeover so a startup change cannot silently become the expected baseline.
-def check_inherited_sigint(command)
+def check_inherited_sigint(command, pending_int: false)
   %i[custom blocked_custom].each do |policy|
     signals = %w[INT USR2]
     signals << 'HUP' if policy == :blocked_custom
     mask = signals.sum { |name| 1 << (Signal.list.fetch(name) - 1) }
     env = ['env', '--default-signal', "--block-signal=#{signals.join(',')}"]
+    # Queue a process-directed interrupt exactly once while still blocked.
+    env += ['sh', '-c', 'kill -s INT "$$" && exec "$@"', 'queue-sigint'] if pending_int
     %i[input output].product(%i[early_controlling_hup late_controlling_hup],
                              %w[--native-info-once-hup --native-info-once-scoped-hup]).each do |ctl, order, probe|
-      check_case(order, true, [*env, *command, probe], controller: ctl, inherited: policy, initial_mask: mask)
+      check_case(order, true, [*env, *command, probe], controller: ctl, inherited: policy,
+                 initial_mask: mask, pending_int: pending_int)
     end
   end
 end
@@ -464,6 +472,7 @@ if brick
              controller: :input, inherited: :blocked)
 
   check_inherited_sigint(command)
+  check_inherited_sigint(command, pending_int: true)
 
   # GNU env sets the policy before exec. All new RTS threads inherit the mask.
   policies = {

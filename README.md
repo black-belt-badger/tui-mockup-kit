@@ -1046,6 +1046,29 @@ control, unblocking SIGINT during the delivery window changed `0x802` to
 `0x800` and failed the assertion at that checkpoint.
 [Checkpoint fixture](brick/test/PasteProbe.hs) · [Supervisor](test/terminal-loss.rb)
 
+### When a blocked SIGINT is already pending
+
+The same Linux test runs a second matrix with one process-directed SIGINT
+queued before the probe starts. GNU `env` blocks SIGINT and SIGUSR2, optionally
+also SIGHUP. A shell sends SIGINT to its own PID and immediately execs the
+threaded probe. The caller reads both `getSignalMask` and `getPendingSignals`
+at each checkpoint and sends the full mask and the SIGINT pending bit to the
+supervisor. The first checkpoint verifies the starting conditions before
+Brick takes over.
+
+On Linux 6.12.122 with GHC 9.10.3, both entry points passed 20 rounds of both
+close orders with either PTY controlling and either initial SIGHUP mask.
+The parent observed 320 normal exits with status 129. All 1,600 checkpoints
+matched the masks in the table above, and all reported SIGINT pending,
+including during SIGHUP delivery and after its callback. The companion cases
+that start without a queued interrupt check for a clear pending bit.
+
+In a separate negative control, the probe consumed SIGINT with `sigtimedwait`
+before reporting the second master closed. The full mask was still `0x802`.
+The supervisor rejected the clear pending bit at that checkpoint. Run
+`bash brick/test/paste.sh` for the regression.
+[Caller snapshots](brick/test/PasteProbe.hs) · [PTY assertions](test/terminal-loss.rb)
+
 ### Player read EIO on input-only disconnect
 
 On Linux 6.12 with Node 24, the player sometimes printed `read EIO` and exited

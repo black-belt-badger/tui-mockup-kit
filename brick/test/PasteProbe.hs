@@ -20,7 +20,7 @@ import System.Posix.IO (fdToHandle)
 import System.Posix.Process (executeFile)
 import System.Posix.Signals (Handler(Catch, CatchOnce, CatchInfo, CatchInfoOnce, Default, Ignore), SignalInfo(..),
                             SignalSpecificInfo(..), addSignal, blockSignals, emptySignalSet,
-                            getSignalMask, inSignalSet, installHandler, setSignalMask, sigHUP, sigINT, sigTERM, sigUSR1, unblockSignals)
+                            getPendingSignals, getSignalMask, inSignalSet, installHandler, setSignalMask, sigHUP, sigINT, sigTERM, sigUSR1, unblockSignals)
 #endif
 import TUI.Mockup.Brick
 
@@ -108,9 +108,11 @@ checkpoint = checkpointWith id
 checkpointWith :: (IO () -> IO ()) -> Handle -> String -> IO ()
 checkpointWith duringReport control marker = do
   snapshot <- getSignalMask
+  pending <- getPendingSignals
   let bits = sum [2 ^ (sig - 1) | sig <- [1 .. signalLimit - 1], inSignalSet sig snapshot] :: Integer
   duringReport $ do
-    hPutStrLn control (show bits ++ " " ++ marker)
+    let intState = if inSignalSet sigINT pending then "INT=pending" else "INT=clear"
+    hPutStrLn control (unwords [show bits, intState, marker])
     hFlush control
     ack <- hGetChar control
     unless (ack == 'x') (fail ("missing acknowledgement for " ++ marker))
