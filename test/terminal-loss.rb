@@ -136,13 +136,16 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
 
   custom = %i[custom blocked_custom].include?(inherited)
   info_once = %w[--info-once-hup --info-once-scoped-hup].include?(command.last)
-  once = info_once || %w[--once-hup --once-scoped-hup].include?(command.last)
+  native_once = %w[--native-info-once-hup --native-info-once-scoped-hup].include?(command.last)
+  once = native_once || info_once || %w[--once-hup --once-scoped-hup].include?(command.last)
   info = info_once || %w[--info-hup --info-scoped-hup].include?(command.last)
   native_records = case command.last
-                   when '--native-info-hup', '--native-info-scoped-hup'
+                   when '--native-info-hup', '--native-info-scoped-hup',
+                        '--native-info-once-hup', '--native-info-once-scoped-hup'
                      records = []
                      records << "SIGHUP SI_KERNEL\n" if mode == :late_controlling_hup
                      records << "SIGHUP SI_USER from supervisor\n"
+                     native_once ? records.take(1) : records
                    when '--native-hup', '--native-scoped-hup'
                      ["caller handled SIGHUP\n"]
                    else
@@ -238,7 +241,7 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
                              # An unblocked caller callback can still be in flight.
                              false
                            end
-                 # An unblocked CatchOnce may already have reset to default.
+                 # An unblocked one-shot action may already have reset to default.
                  # Sample its final disposition after the callback acknowledges delivery.
                  possible_handlers = once && late && !blocked ? [:catch, :default] : returned
                  assert_hup_state(pid, label, mask, possible_handlers, pending: pending)
@@ -323,8 +326,10 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
                     else
                       ''
                     end
+  callback_count = info && !once ? 2 : 1
+  callbacks = native_records.empty? ? callback_record * callback_count : native_records.join
   if second_hup
-    unless status.signaled? && status.termsig == Signal.list.fetch('HUP') && diagnostic == callback_record
+    unless status.signaled? && status.termsig == Signal.list.fetch('HUP') && diagnostic == callbacks
       raise "#{label}: second HUP expected signal termination after one callback, got #{status.inspect}: #{diagnostic}"
     end
     puts "PASS Brick #{label} (second HUP terminated by signal)"
@@ -349,8 +354,6 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
   if command.include?('--defer-hup') && display.closed?
     raise "missing caller cleanup or unexpected stderr: #{diagnostic}" unless diagnostic == "caller unmasked SIGHUP\n"
   elsif caller_gate
-    callback_count = info && !once ? 2 : 1
-    callbacks = native_records.empty? ? callback_record * callback_count : native_records.join
     expected_log = callbacks + "caller cleanup finished\n"
     raise "#{label}: unexpected caller stderr: #{diagnostic}" unless diagnostic == expected_log
   elsif mode == :live_input_eio
@@ -431,14 +434,16 @@ if brick
                %w[--custom-hup --custom-scoped-hup --once-hup --once-scoped-hup
                   --info-hup --info-scoped-hup --info-once-hup --info-once-scoped-hup
                   --mask-hup --mask-scoped-hup --native-hup --native-scoped-hup
-                  --native-info-hup --native-info-scoped-hup]
+                  --native-info-hup --native-info-scoped-hup
+                  --native-info-once-hup --native-info-once-scoped-hup]
              else
                %w[--inspect-hup --inspect-scoped-hup]
              end
     %i[input output].product(%i[early_controlling_hup late_controlling_hup], probes).each do |controller, mode, probe|
       launch = ['env', *options, *command, probe]
       check_case(mode, true, launch, controller: controller, inherited: policy)
-      if policy == :custom && %w[--once-scoped-hup --info-once-scoped-hup].include?(probe)
+      if policy == :custom && %w[--once-scoped-hup --info-once-scoped-hup
+                                 --native-info-once-hup --native-info-once-scoped-hup].include?(probe)
         check_case(mode, true, launch, controller: controller, inherited: policy, second_hup: true)
       end
     end

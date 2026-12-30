@@ -60,35 +60,69 @@ static void caller_hup_info(int sig, siginfo_t *info, void *context)
     errno = saved_errno;
 }
 
-static int install_native_hup(int with_info)
-{
-    struct sigaction action = {0};
-    action.sa_flags = SA_RESTART;
-    if (with_info) {
-        action.sa_sigaction = caller_hup_info;
-        action.sa_flags |= SA_SIGINFO;
-    } else {
-        action.sa_handler = caller_hup;
-    }
-    sigemptyset(&action.sa_mask);
-    sigaddset(&action.sa_mask, SIGUSR1);
-    sigaddset(&action.sa_mask, SIGTERM);
-    return sigaction(SIGHUP, &action, NULL);
-}
-
-static int native_hup_matches(int with_info)
+int probe_native_hup_is_default(void)
 {
     struct sigaction action;
     if (sigaction(SIGHUP, NULL, &action) == -1)
         return -1;
-    if (!(action.sa_flags & SA_RESTART))
-        return 0;
-    if (with_info)
-        return (action.sa_flags & SA_SIGINFO) && action.sa_sigaction == caller_hup_info;
-    return !(action.sa_flags & SA_SIGINFO) && action.sa_handler == caller_hup;
+    return action.sa_handler == SIG_DFL;
 }
 
-int probe_install_native_hup(void)      { return install_native_hup(0); }
-int probe_install_native_info_hup(void) { return install_native_hup(1); }
-int probe_native_hup_matches(void)      { return native_hup_matches(0); }
-int probe_native_info_hup_matches(void) { return native_hup_matches(1); }
+static void caller_hup_info_once(int sig, siginfo_t *info, void *context)
+{
+    static const char wrong[] = "one-shot SIGHUP still armed on handler entry\n";
+    int saved_errno = errno;
+    if (probe_native_hup_is_default() == 1)
+        caller_hup_info(sig, info, context);
+    else
+        (void)write(STDERR_FILENO, wrong, sizeof(wrong) - 1);
+    errno = saved_errno;
+}
+
+static struct sigaction native_action(unsigned flags)
+{
+    struct sigaction action = {0};
+    action.sa_flags = flags;
+    if (flags & SA_SIGINFO)
+        action.sa_sigaction = (flags & SA_RESETHAND) ? caller_hup_info_once : caller_hup_info;
+    else
+        action.sa_handler = caller_hup;
+    sigemptyset(&action.sa_mask);
+    sigaddset(&action.sa_mask, SIGUSR1);
+    sigaddset(&action.sa_mask, SIGTERM);
+    return action;
+}
+
+static int install_native_hup(unsigned flags)
+{
+    struct sigaction action = native_action(flags);
+    return sigaction(SIGHUP, &action, NULL);
+}
+
+static int native_hup_matches(unsigned flags)
+{
+    struct sigaction expected = native_action(flags);
+    struct sigaction action;
+    if (sigaction(SIGHUP, NULL, &action) == -1)
+        return -1;
+    if (((action.sa_flags ^ expected.sa_flags) & (SA_RESTART | SA_SIGINFO | SA_RESETHAND)) != 0)
+        return 0;
+    if (flags & SA_SIGINFO)
+        return action.sa_sigaction == expected.sa_sigaction;
+    return action.sa_handler == expected.sa_handler;
+}
+
+int probe_install_native_hup(void)      { return install_native_hup(SA_RESTART); }
+int probe_install_native_info_hup(void) { return install_native_hup(SA_RESTART | SA_SIGINFO); }
+int probe_native_hup_matches(void)      { return native_hup_matches(SA_RESTART); }
+int probe_native_info_hup_matches(void) { return native_hup_matches(SA_RESTART | SA_SIGINFO); }
+
+int probe_install_native_info_once_hup(void)
+{
+    return install_native_hup(SA_SIGINFO | SA_RESETHAND);
+}
+
+int probe_native_info_once_hup_matches(void)
+{
+    return native_hup_matches(SA_SIGINFO | SA_RESETHAND);
+}

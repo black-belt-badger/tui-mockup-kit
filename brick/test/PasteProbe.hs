@@ -71,6 +71,8 @@ main = do
     ["--native-scoped-hup"] -> observeNativeCaller scoped
     ["--native-info-hup"] -> observeNativeInfoCaller run
     ["--native-info-scoped-hup"] -> observeNativeInfoCaller scoped
+    ["--native-info-once-hup"] -> observeNativeInfoOnceCaller run
+    ["--native-info-once-scoped-hup"] -> observeNativeInfoOnceCaller scoped
     ["--scoped-hup"] -> scoped `finally` do
       -- This caller continues after the session and chooses its own policy.
       previous <- installHandler sigHUP Ignore Nothing
@@ -180,12 +182,19 @@ foreign import ccall unsafe "probe_native_hup_matches" nativeHupMatches :: IO CI
 foreign import ccall unsafe "probe_install_native_info_hup" installNativeInfoHup :: IO CInt
 foreign import ccall unsafe "probe_native_info_hup_matches" nativeInfoHupMatches :: IO CInt
 
-observeNativeCaller, observeNativeInfoCaller :: IO () -> IO ()
-observeNativeCaller = observeNativeAction installNativeHup nativeHupMatches
-observeNativeInfoCaller = observeNativeAction installNativeInfoHup nativeInfoHupMatches
+foreign import ccall unsafe "probe_install_native_info_once_hup" installNativeInfoOnceHup :: IO CInt
+foreign import ccall unsafe "probe_native_info_once_hup_matches" nativeInfoOnceHupMatches :: IO CInt
+foreign import ccall unsafe "probe_native_hup_is_default" nativeHupIsDefault :: IO CInt
 
-observeNativeAction :: IO CInt -> IO CInt -> IO () -> IO ()
-observeNativeAction install inspect action = do
+data NativeLifetime = Persistent | OneShot
+
+observeNativeCaller, observeNativeInfoCaller, observeNativeInfoOnceCaller :: IO () -> IO ()
+observeNativeCaller = observeNativeAction Persistent installNativeHup nativeHupMatches
+observeNativeInfoCaller = observeNativeAction Persistent installNativeInfoHup nativeInfoHupMatches
+observeNativeInfoOnceCaller = observeNativeAction OneShot installNativeInfoOnceHup nativeInfoOnceHupMatches
+
+observeNativeAction :: NativeLifetime -> IO CInt -> IO CInt -> IO () -> IO ()
+observeNativeAction lifetime install inspect action = do
   _ <- throwErrnoIfMinus1Retry "install native SIGHUP" install
   let verify = do
         members <- hupActionMask
@@ -199,7 +208,11 @@ observeNativeAction install inspect action = do
     original <- getSignalMask
     bracket_ (unblockSignals (addSignal sigHUP emptySignalSet)) (setSignalMask original)
       (checkpoint control "native delivery enabled")
-    verify
+    case lifetime of
+      Persistent -> verify
+      OneShot -> do
+        isDefault <- throwErrnoIfMinus1Retry "inspect SIGHUP after delivery" nativeHupIsDefault
+        unless (isDefault == 1) (fail "one-shot SIGHUP did not reset to SIG_DFL")
     checkpoint control "callback completed"
 
 waitForControllingClose :: IO ()

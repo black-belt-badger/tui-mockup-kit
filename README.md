@@ -969,6 +969,33 @@ each. The runner from `c91d267` handled these cases without modification.
 At verification SEC/EDGAR `7e6b197` and Ollama `571ec19` pinned that revision.
 [Native callback](brick/test/hup-action-mask.c) · [Caller checkpoints](brick/test/PasteProbe.hs) · [PTY assertions](test/terminal-loss.rb)
 
+### Native one-shot SIGHUP with SA_RESETHAND
+
+The caller requested `SA_SIGINFO | SA_RESETHAND` and an action mask of
+`{SIGUSR1, SIGTERM}`. Before takeover and on return to caller cleanup, the
+fixture checked the three-argument function pointer, the requested flags,
+and every signal in the action mask. At callback entry, a read-only
+`sigaction` query already returned `SIG_DFL`. The callback checked that
+both mask members were blocked and read its signal source from `siginfo_t`.
+
+| First PTY master closed | Single delivery to the restored caller | Normal exit 129 |
+|---|---|---:|
+| Controlling PTY | Brick consumed the physical hangup. The supervisor’s fresh SIGHUP produced `SI_USER`, with its PID and real UID. | 160/160 |
+| Other PTY | Closing the controlling terminal in caller cleanup produced `SI_KERNEL`. With HUP initially blocked, delivery waited until the caller unblocked it. | 160/160 |
+
+After delivery the child queried `SIG_DFL` again, and the supervisor
+checked the single callback record, the original thread mask, and the
+normal wait status. In 160 separate controls the supervisor sent a second
+unblocked SIGHUP after the reset. All 160 children terminated by SIGHUP
+with exactly one callback on record.
+
+Run `bash brick/test/paste.sh` on Linux. Both Brick entry points were tested
+with stdin or stdout controlling, both close orders, and HUP initially
+blocked or unblocked. On Linux 6.12.122 each combination passed 20 times.
+The second-signal controls used the initially unblocked cases. At verification
+SEC/EDGAR `6cdc601` and Ollama `afde742` pinned kit `00f2caa`.
+[Native caller](brick/test/hup-action-mask.c) · [Cleanup checkpoints](brick/test/PasteProbe.hs) · [PTY assertions](test/terminal-loss.rb)
+
 ### Player read EIO on input-only disconnect
 
 On Linux 6.12 with Node 24, the player sometimes printed `read EIO` and exited
