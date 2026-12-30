@@ -8,12 +8,14 @@ import System.Environment (getArgs)
 #ifdef linux_HOST_OS
 import Control.Concurrent (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket_, finally)
-import Control.Monad (unless)
+import Control.Monad (replicateM_, unless)
+import Foreign.C.Error (Errno(..))
 import System.Environment (getExecutablePath)
 import System.IO (Handle, hClose, hFlush, hGetChar, hIsTerminalDevice, hPutStrLn, stderr, stdout)
 import System.Posix.IO (fdToHandle)
 import System.Posix.Process (executeFile)
-import System.Posix.Signals (Handler(Catch, CatchOnce, Default, Ignore), addSignal, blockSignals, emptySignalSet,
+import System.Posix.Signals (Handler(Catch, CatchOnce, CatchInfo, Default, Ignore), SignalInfo(..),
+                            SignalSpecificInfo(..), addSignal, blockSignals, emptySignalSet,
                             getSignalMask, inSignalSet, installHandler, setSignalMask, sigHUP, unblockSignals)
 #endif
 import TUI.Mockup.Brick
@@ -55,6 +57,8 @@ main = do
     ["--custom-scoped-hup"] -> observeCustomCaller Catch scoped
     ["--once-hup"] -> observeCustomCaller CatchOnce run
     ["--once-scoped-hup"] -> observeCustomCaller CatchOnce scoped
+    ["--info-hup"] -> observeInfoCaller run
+    ["--info-scoped-hup"] -> observeInfoCaller scoped
     ["--scoped-hup"] -> scoped `finally` do
       -- This caller continues after the session and chooses its own policy.
       previous <- installHandler sigHUP Ignore Nothing
@@ -103,11 +107,24 @@ observeCaller action afterClose = do
 -- A caught bit in /proc cannot identify a Haskell callback. Require delivery
 -- to this closure after the caller has regained control of the signal.
 observeCustomCaller :: (IO () -> Handler) -> IO () -> IO ()
-observeCustomCaller makeHandler action = do
+observeCustomCaller makeHandler = observeDeliveries 1 $ \ack ->
+  makeHandler (hPutStrLn stderr "caller handled SIGHUP" >> ack)
+
+-- Emit the fields provided by unix. The probe receives no expected origin.
+observeInfoCaller :: IO () -> IO ()
+observeInfoCaller = observeDeliveries 2 $ \ack -> CatchInfo $ \info -> do
+  let Errno err = siginfoError info
+      specific = case siginfoSpecific info of
+        NoSignalSpecificInfo -> "NoSignalSpecificInfo"
+        SigChldInfo{} -> "SigChldInfo"
+  hPutStrLn stderr (unwords ["CatchInfo", show (siginfoSignal info), show err, specific])
+  ack
+
+observeDeliveries :: Int -> (IO () -> Handler) -> IO () -> IO ()
+observeDeliveries count makeHandler action = do
   arrived <- newEmptyMVar
-  let handler = makeHandler (hPutStrLn stderr "caller handled SIGHUP" >> putMVar arrived ())
-  _ <- installHandler sigHUP handler Nothing
-  observeCaller action $ \control -> do
+  _ <- installHandler sigHUP (makeHandler (putMVar arrived ())) Nothing
+  observeCaller action $ \control -> replicateM_ count $ do
     original <- getSignalMask
     if inSignalSet sigHUP original
       then bracket_ (unblockSignals (addSignal sigHUP emptySignalSet)) (setSignalMask original)

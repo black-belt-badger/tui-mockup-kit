@@ -136,6 +136,7 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
 
   custom = %i[custom blocked_custom].include?(inherited)
   once = %w[--once-hup --once-scoped-hup].include?(command.last)
+  info = %w[--info-hup --info-scoped-hup].include?(command.last)
   if inherited
     read_frame(parent_control, 'before takeover')
     mask, disposition, pending = hup_state(pid)
@@ -240,6 +241,14 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
                  if custom
                    read_frame(parent_control, 'callback completed')
                    assert_hup_state(pid, label, mask, once ? :default : :catch, pending: false)
+                   if info
+                     # The first delivery is acknowledged before sending another
+                     # ordinary signal, which could otherwise coalesce with it.
+                     Process.kill('HUP', pid)
+                     parent_control.write('x')
+                     read_frame(parent_control, 'callback completed')
+                     assert_hup_state(pid, label, mask, :catch, pending: false)
+                   end
                    if second_hup
                      Process.kill('HUP', pid) # Child stays at the checkpoint with SIGHUP unblocked.
                    else
@@ -304,7 +313,12 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
   if command.include?('--defer-hup') && display.closed?
     raise "missing caller cleanup or unexpected stderr: #{diagnostic}" unless diagnostic == "caller unmasked SIGHUP\n"
   elsif caller_gate
-    expected_log = custom ? "caller handled SIGHUP\ncaller cleanup finished\n" : "caller cleanup finished\n"
+    callbacks = if info
+                  "CatchInfo #{Signal.list.fetch('HUP')} 0 NoSignalSpecificInfo\n" * 2
+                elsif custom
+                  "caller handled SIGHUP\n"
+                end
+    expected_log = "#{callbacks}caller cleanup finished\n"
     raise "#{label}: unexpected caller stderr: #{diagnostic}" unless diagnostic == expected_log
   elsif mode == :live_input_eio
     raise "missing read EIO diagnostic: #{diagnostic}" unless diagnostic.include?('fixture read EIO')
@@ -381,7 +395,7 @@ if brick
   }
   policies.each do |policy, options|
     probes = if %i[custom blocked_custom].include?(policy)
-               %w[--custom-hup --custom-scoped-hup --once-hup --once-scoped-hup]
+               %w[--custom-hup --custom-scoped-hup --once-hup --once-scoped-hup --info-hup --info-scoped-hup]
              else
                %w[--inspect-hup --inspect-scoped-hup]
              end

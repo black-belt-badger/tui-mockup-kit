@@ -820,6 +820,40 @@ Run `bash brick/test/paste.sh` on Linux. SEC/EDGAR `33c1681` and Ollama
 `d5db5bd` pinned kit `bd38204` at verification.
 [Haskell caller](brick/test/PasteProbe.hs) · [PTY assertions](test/terminal-loss.rb)
 
+### CatchInfo and the source of SIGHUP
+
+`runTerminalSession` restores the caller's `CatchInfo` callback and thread
+signal mask by the time the caller's outer `finally` begins. The executable
+runner `runTerminal` showed the same behavior. With GHC 9.10.3 and
+`unix-2.8.7.0`, the callback cannot distinguish a controlling-PTY hangup
+from a supervisor's `kill(pid, SIGHUP)` using `SignalInfo` alone.
+
+| Delivery to the restored callback | Linux signal trace | Fields received by Haskell |
+|---|---|---|
+| Controlling master closed in caller cleanup | `si_code=SI_KERNEL` | `siginfoSignal=1`, `siginfoError=0`, `siginfoSpecific=NoSignalSpecificInfo` |
+| Supervisor sent SIGHUP in caller cleanup | `si_code=SI_USER`, supervisor PID and UID | Same three values |
+
+The native `siginfo_t` carries `si_code`. This version of the Haskell
+`SignalInfo` type exposes the signal number, errno and signal-specific data.
+Its PID and UID accessors belong to `SigChldInfo`. For SIGHUP the handler
+receives `NoSignalSpecificInfo`.
+
+When the controlling PTY closed first, Brick consumed its kernel HUP. The
+restored callback then received two user-sent HUPs. When the peer closed
+first, the same restored callback received the late kernel HUP, acknowledged
+it, and then received a user-sent HUP. Waiting for the acknowledgement keeps
+the two ordinary signals from coalescing. With HUP initially blocked, the
+caller unblocked it for delivery and reinstated its original mask.
+
+Run `bash brick/test/paste.sh` on Linux. The PTY regression checks both
+callback records, the restored mask, the caught disposition and the parent's
+normal exit status of 129. All 320 Linux trials passed, with 20 repetitions per
+runner, close order, controlling endpoint and starting HUP mask. Four scoped
+`strace -f` runs on Linux 6.12.122 confirmed the native codes for both close
+orders with either PTY controlling. At verification SEC/EDGAR `4a93aca` and
+Ollama `4e7d8de` both pinned kit `7e747c9`.
+[Haskell caller](brick/test/PasteProbe.hs) · [PTY assertions](test/terminal-loss.rb)
+
 ### Player read EIO on input-only disconnect
 
 On Linux 6.12 with Node 24, the player sometimes printed `read EIO` and exited
