@@ -454,3 +454,8 @@ reference session on the active scene.
 Find's query and selected filing belong in the filing tests. The paused route,
 partial reply, ending progress and next user-selected ending belong in the
 replay tests. Neither reducer receives a resize action.
+
+Both demos verified this contract with kit revision `f1ed3f9e1baa3d1e4ce82a14c38f0e0450dbe249`.
+Local CI regenerated all four artifacts byte for byte in each demo. The
+generated-player tmux runs and all six filing and nine native replay scenarios
+passed in color and monochrome. [Filing recovery](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/f8a696d872c5c3af951129aece89951c1de75e35/docs/binding-manifest.md#resizing-with-a-find-draft) · [Replay recovery](https://github.com/black-belt-badger/ollama-brick-demo/blob/21d0e929d4d92fab867573646a60193b542470b1/docs/binding-manifest.md#resizing-a-paused-replay)
