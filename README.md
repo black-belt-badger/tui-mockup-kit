@@ -605,6 +605,41 @@ The six filing scenarios and nine replay route/ending combinations passed
 against the generated reference at three sizes in color and monochrome.
 [SEC/EDGAR verification](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/e159b31d905420353918bfbbb77fc601f6e4cb19/docs/binding-manifest.md#losing-the-terminal) · [Ollama verification](https://github.com/black-belt-badger/ollama-brick-demo/blob/8daa5191540e6b252004633e8ade64011a990f00/docs/binding-manifest.md#losing-the-terminal)
 
+### Player read EIO on input-only disconnect
+
+On Linux 6.12 with Node 24, the player sometimes printed `read EIO` and exited
+1 when only the input PTY master closed. The separate output PTY stayed live.
+Four independent runs reproduced the failure. In one event trace, stdin emitted
+`error` while `isatty(0)` still returned true. The player chose exit 1 and
+printed the read error. A follow-up probe observed `isatty(0)` turn false.
+Linux wakes slave readers before finishing the hangup, so a single tty check
+inside the read-error callback can be premature.
+[Linux PTY close sequence](https://codebrowser.dev/linux/linux/drivers/tty/pty.c.html#pty_close)
+
+For a Linux stdin `read EIO` on an apparently live tty, the player checks
+again at 10 ms intervals, up to ten times. As soon as stdin loses tty status,
+it exits normally with 129 and restores the surviving output. If stdin still
+reports a tty after those checks, it reports the original error and exits 1.
+The nominal 100 ms window bounds the delay in reporting a live read failure.
+A hangup that becomes visible only after that window can still yield 1.
+
+Run `bash test/player-runtime.sh` with the player dependencies installed.
+The PTY supervisor checks a physical input-only disconnect with ordinary Node
+reads. A second pair of cases forces the observed ordering by injecting a
+read EIO while stdin is attached. After the player handles the event, the
+supervisor closes the input master or leaves it open, then releases the event
+loop. It checks the raw wait status, captured stderr, screen, cursor and paste
+resets, and the original termios on the surviving input in the live control.
+[Player](player/terminal.mjs) · [PTY supervisor](test/terminal-loss.rb) · [Read-error fixture](test/runtime/input-read-error.mjs)
+
+The fixed player passed 2,000 physical input-only disconnects in four
+parallel batches. Each parent saw a normal exit of 129 with empty stderr
+and reset sequences on the output PTY. The forced disconnect and attached
+error cases each passed 25 times. A syscall trace of that pair confirmed
+`exit_group(129)` and `exit_group(1)` and the corresponding `wait4` results.
+The generated-player terminal suites from SEC/EDGAR `b0326c3` and Ollama
+`d803c9c` also passed against this checkout.
+
 ### Brick disconnect and the parent’s wait status
 
 On Linux, closing the last PTY master wakes slave pollers before the kernel

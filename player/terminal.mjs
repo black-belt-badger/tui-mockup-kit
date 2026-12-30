@@ -1,6 +1,7 @@
 import { emitKeypressEvents } from 'node:readline';
 import { stdin, stdout } from 'node:process';
 import { isatty } from 'node:tty';
+import { setTimeout as delay } from 'node:timers/promises';
 import { loadPlayer, displayLines } from './preview.mjs';
 
 const [file, ...flags] = process.argv.slice(2);
@@ -145,7 +146,16 @@ function streamError(error) {
   if (isatty(stdin.fd)) close(1, error);
   else close(129);
 }
-stdin.once('error', streamError);
+stdin.once('error', async error => {
+  // Linux wakes slave readers before hangup has finished revoking the tty.
+  // Give an ambiguous read EIO up to 100 ms before reporting a live failure.
+  if (process.platform === 'linux' && error.code === 'EIO' && error.syscall === 'read') {
+    for (let attempt = 0; attempt < 10 && !closed && isatty(stdin.fd); attempt++) {
+      await delay(10);
+    }
+  }
+  streamError(error);
+});
 stdout.on('error', streamError);
 try {
   emitKeypressEvents(stdin, { escapeCodeTimeout: 75 });

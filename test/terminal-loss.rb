@@ -2,6 +2,7 @@
 # session so the kernel hangup cannot kill the observer or erase its status.
 require 'pty'
 require 'io/console'
+require 'io/nonblock'
 require 'timeout'
 require 'tempfile'
 
@@ -24,7 +25,13 @@ end
 
 def check_case(mode, brick, command)
   input, slave = PTY.open
-  display, screen = %i[input_loss deferred_hup].include?(mode) ? PTY.open : [input, slave]
+  read_error = %i[early_input_eio live_input_eio].include?(mode)
+  if read_error
+    ack_read, ack_write = IO.pipe
+    ack_read.nonblock = false
+  end
+  separate_display = read_error || %i[input_loss deferred_hup].include?(mode)
+  display, screen = separate_display ? PTY.open : [input, slave]
   slave.winsize = screen.winsize = [24, 100]
   original = attributes(slave)
   controlling = %i[foreground_loss deferred_hup].include?(mode)
@@ -36,7 +43,8 @@ def check_case(mode, brick, command)
     STDIN.reopen(slave)
     STDOUT.reopen(screen)
     STDERR.reopen(errors)
-    exec({ 'TERM' => 'xterm-256color' }, *command)
+    extra_fds = read_error ? { 3 => ack_read } : {}
+    exec({ 'TERM' => 'xterm-256color' }, *command, extra_fds)
   end
 
   first = read_frame(display, brick ? '0 paste(s)' : 'Ready for input')
@@ -45,6 +53,7 @@ def check_case(mode, brick, command)
   # Ctrl+D in raw mode is a byte. A subsequent key must still reach the app.
   input.write("\x04a")
   read_frame(display, brick ? 'key=a' : 'Input accepted')
+  bytes = ''.b
   expected = case mode
              when :hup, :term
                Process.kill(mode == :hup ? 'HUP' : 'TERM', pid)
@@ -60,6 +69,12 @@ def check_case(mode, brick, command)
                  input.write("q\n")
                end
                0
+             when :early_input_eio, :live_input_eio
+               input.write('!')
+               bytes = read_frame(display, 'read EIO delivered')
+               input.close if mode == :early_input_eio
+               ack_write.write('x')
+               mode == :early_input_eio ? 129 : 1
              when :foreground_loss, :deferred_hup, :no_signal_loss, :input_loss
                group = IO.popen(['ps', '-o', 'tpgid=', '-p', pid.to_s], &:read).to_i
                wanted = controlling ? pid : -1
@@ -70,12 +85,15 @@ def check_case(mode, brick, command)
 
   _, status = Timeout.timeout(8) { Process.wait2(pid) }
   pid = nil
-  raise "expected exit #{expected}, got #{status.inspect}" unless status.exitstatus == expected
+  errors.rewind
+  diagnostic = errors.read
+  unless status.exited? && status.exitstatus == expected
+    raise "#{mode}: expected normal exit #{expected}, got #{status.inspect}: #{diagnostic}"
+  end
   raise 'termios changed' if !input.closed? && attributes(slave) != original
   # After wait, close the supervisor's slave copy so the output drain ends.
   screen.close
   if !display.closed?
-    bytes = ''.b
     begin
       Timeout.timeout(8) { loop { bytes << display.readpartial(4096) } }
     rescue Errno::EIO, EOFError
@@ -85,9 +103,11 @@ def check_case(mode, brick, command)
       end
     end
   end
-  errors.rewind
-  diagnostic = errors.read
-  raise "unexpected stderr for #{mode}: #{diagnostic}" unless diagnostic.empty?
+  if mode == :live_input_eio
+    raise "missing read EIO diagnostic: #{diagnostic}" unless diagnostic.include?('fixture read EIO')
+  else
+    raise "unexpected stderr for #{mode}: #{diagnostic}" unless diagnostic.empty?
+  end
   puts "PASS #{brick ? 'Brick' : 'player'} #{mode} (exit #{expected})"
 ensure
   if pid
@@ -102,7 +122,7 @@ ensure
     errors.close
     File.unlink(errors.path)
   end
-  [input, slave, display, screen].compact.uniq.each { |io| io.close unless io.closed? }
+  [input, slave, display, screen, ack_read, ack_write].compact.uniq.each { |io| io.close unless io.closed? }
 end
 
 kit = File.expand_path('..', __dir__)
@@ -115,3 +135,8 @@ end
 # Force the poll-first ordering. Returning to a caller that unmasks a pending
 # kernel SIGHUP must still give waitpid a normal exit of 129.
 check_case(:deferred_hup, true, command + ['--defer-hup']) if brick
+
+unless brick
+  probe = ['node', '--import', "#{kit}/test/runtime/input-read-error.mjs", *command.drop(1)]
+  %i[early_input_eio live_input_eio].each { |mode| check_case(mode, false, probe) }
+end
