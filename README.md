@@ -1,5 +1,13 @@
 # tui-mockup-kit
 
+## Parked on 31 December 2026
+
+Two independent consumers now use a compact Haskell design to generate TUI Studio YAML, SCXML, a binding manifest and a Markdown guide. The shared player runs the reference interaction offline. Each demo owns its native Brick rendering, domain logic and acceptance scenarios. Across the two demos, 90 comparisons passed between the generated player and the native executables.
+
+The shared contract earned its place when both demos needed identical input dispatch, rendering helpers or terminal cleanup. Later signal investigations improved confidence in the runner while consuming time on repeated demo dependency updates. The final [integration PR #50](https://github.com/black-belt-badger/tui-mockup-kit/pull/50) includes a regression for SIGINT pending on both the caller thread and the process. All 320 disconnect trials exited normally with status 129. The two demos use `81463a6`. The final regression required only tests and documentation.
+
+**When we resume**, start with a reproducible problem in one of the demos or a shared requirement from a consumer. Use its generated bundle to reproduce the behavior, then run `stack test` here and `bash brick/test/paste.sh` for terminal lifecycle changes. Update consumer pins when they need a runtime or contract change. The [filing walkthrough](https://github.com/black-belt-badger/sec-edgar-brick-demo) and [replay walkthrough](https://github.com/black-belt-badger/ollama-brick-demo) provide working examples.
+
 A Haskell design generator imports `TUI.Mockup.Manifest` and uses `manifest` to serialize scene, key, paste and view bindings. The terminal player reads these bindings alongside a TUI Studio board and an SCXML chart. The consumer generates its user guide from its own commands and labels.
 
 Build the library with `stack build`. Both consumers pin this Git repository by commit for Stack and npm. The npm component uses the consumer's built copy of TUI Studio 1.0.0. Once the dependencies are installed, the player runs offline.
