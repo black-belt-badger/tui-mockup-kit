@@ -17,22 +17,41 @@ The format supports trusted local fixtures, printable ASCII input and one active
 
 ## Binding manifest v1
 
-The root object carries `version: 1`, sibling filenames `board` and `chart`, and a `scenes` array. Declare one scene per non-final chart leaf. Each scene has a unique `state`, `keys`, a `paste` policy and ordered `views`.
+The player loads three sibling files. SCXML owns state, transitions, guards and data. Studio YAML owns templates, dimensions and fragments. The manifest connects a physical input to a chart event and a chart snapshot to an ordered choice of views. The launcher reads the separate Markdown guide for help. [Haskell encoder](src/TUI/Mockup/Manifest.hs) · [Player loader](player/preview.mjs)
 
-* A key entry maps a physical `key` to an SCXML `event`. Set `sendKey` to include the printable character as its payload. Exact bindings take precedence over the `text` fallback. Bracketed paste uses either `ignore` or the text fallback. The driver serializes input and waits for each transition to settle.
-* A view names a Studio template and lists ordered `slots`. The first template that fits the terminal width and height wins. A resize reprojects the current chart snapshot. All scenes share a minimum supported viewport.
-* A slot's `source` names a chart data field. Its `target`, when required, names a unique node in the composed Studio layout. Fill operations run on a fresh layout in declaration order.
-
-| Slot | Projection |
+| JSON object | Required agreement |
 | --- | --- |
-| `text`, `right` | Read a text field into a node or a bar's right label. |
-| `flag` | Use the node's checked label when the field is true or 1. |
-| `select` | Map a field to a list index and optional pane title. |
-| `copy`, `pane` | Reuse a named template node or pane fragment. |
-| `label`, `content` | Read a board label or lookup table. Content can retain tagged items and append a fragment. |
-| `input` | Fill the unique input node with a chart string. |
+| Root | Numeric `version` must equal `1`. `board` and `chart` are sibling filenames (ASCII letters, digits, dot, underscore or hyphen, beginning with a letter or digit). `scenes` covers every non-final SCXML leaf exactly once by `state`. Parent, history and final states have no scene. |
+| Scene input | `keys` lists unique physical keys for the scene. The set of mapped `event` names must equal the set declared on the leaf and its ancestors. Multiple keys may send the same event. `paste` is either `ignore` or `text`. |
+| Scene display | `views` is a nonempty ordered list. Each `name` resolves to a Studio template. Its viewport comes from the template or the board default. Each dimension is a positive integer. An earlier view must not fit everywhere a later one fits. The last view has the same minimum dimensions in every scene of a bundle. |
 
-Use `--check` from either demo to validate the bundle before playback. The runner checks state and event coverage, key uniqueness, viewport ordering and slot references against a disposable session. The consumer's acceptance traces check that the resulting interaction matches its design.
+**Input.** A physical key is one printable ASCII character or one of `enter`, `escape`, `tab`, `backspace`, `up`, `down`, `home`, `end`. The reserved `text` binding catches printable characters. Ordinary keypresses try the exact binding first, then the fallback. An unmapped key leaves the session alone. Optional boolean `sendKey` defaults to false. When true it sends the character as the event payload and is valid only on printable keys or the required-payload `text` fallback. Bracketed paste bypasses shortcuts. A scene with `paste: "text"` must provide the fallback and receives printable pasted characters individually. The terminal serializes input and waits for each event to settle. [Terminal driver](player/terminal.mjs)
+
+**Display.** The player chooses the first view that fits both dimensions, clones its layout, and applies its `slots` in order using the current snapshot. A resize repeats that projection on the same session. Below the minimum the terminal shows the resize prompt. A `source` names a chart data field. A `target` identifies exactly one node in the layout as composed so far.
+
+| Slot kind | Operands and effect |
+| --- | --- |
+| `text` | Write the string at `source` into `target.text`. |
+| `right` | Write the string at `source` plus the literal `suffix` into `target.right`. |
+| `flag` | Read `source` as 0, 1 or a boolean. For a set flag, replace the target’s text with its authored checked label. |
+| `select` | Find `source`’s value in the distinct string `values`, one per item in the target’s single list. Set its selected index. A nonempty `titles` supplies one corresponding target title per value. |
+| `copy` | Copy the named `node` from template `view` into a compatible `target` (bar, or pane title and content). |
+| `pane` | Read the pane at the fixed `row` in the board fragment `table` and copy its title and content into `target`. |
+| `content` | Use `source`’s value to select a content list from fragment `table` for the root pane. Optional `retain` and `append` occur together to keep tagged items and append a named fragment. |
+| `input` | Fill the layout’s unique input from the string at `source`. |
+| `label` | Set the target’s text from the named board `fragment`. |
+
+### The two generated bundles
+
+| What the player reads | SEC/EDGAR | Ollama |
+| --- | --- | --- |
+| Playable scenes | Four filing rows and two Find states | Seventeen route/page combinations, including three endings per route |
+| Input | Four Browse scenes ignore paste. The two Find scenes accept text. Both slash and q can send `char` with different payloads. | All scenes ignore paste and omit payloads. On Pause, x sends `letter_x`. |
+| Projection | 18 view entries reuse eight named templates. Six slot kinds project `selected` and `query` or copy authored content. Minimum 40×10. | 51 entries use 51 templates. `right`, `text` and `flag` project `progress`, `reply` and three ending flags. Minimum 40×12. |
+
+These are examples of a single versioned contract. Each demo owns its event names, payload choices, state IDs, priority order and slot operands. Edit the demo’s Haskell design and regenerate the bundle. [Generated filing manifest](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/461c52b5eb24494e21761d9a59da44b201e40117/docs/generated/bindings.json) · [Generated replay manifest](https://github.com/black-belt-badger/ollama-brick-demo/blob/d22a4cfe118679902657749345107b041931a557/docs/generated/bindings.json)
+
+Run `./play --generated --check` from either demo. Before raw terminal mode, the loader restricts chart elements, checks references and coverage, and renders each declared view against the initial snapshot from a disposable session. It also tries the content-table rows and corresponding selection values. This checks structural compatibility on trusted local bundles. A valid event can still lead to an unintended state, and a later snapshot can contain different values. The demos’ acceptance traces exercise those outcomes. [Shared contract tests](test/contract.mjs)
 
 ## Generating Studio and SCXML
 
