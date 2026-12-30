@@ -19,6 +19,12 @@ main = do
     (XML.transition "end" [] XML.External "done" Nothing)
   equal "explicit end tag" "<transition event=\"end\" target=\"done\"></transition>"
     (XML.transition "end" [] XML.External "done" (Just ""))
+  let bindings = [Binding.Bind "a" "first", Binding.Bind "ab" "second"]
+  equal "lookup preserves declaration order" (Just "first")
+    (Binding.lookupBinding (elem 'a') bindings)
+  equal "lookup skips nonmatching keys" (Just "second")
+    (Binding.lookupBinding (== "ab") bindings)
+  equal "unbound key" Nothing (Binding.lookupBinding (== "b") bindings)
   let event key name payload = case Binding.bindEvent key name payload of
         KeySpec physical scxml sendKey -> (physical, scxml, sendKey)
   equal "literal preserves case and application payload" ("A", "char", True)

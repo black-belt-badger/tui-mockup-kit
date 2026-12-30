@@ -346,3 +346,20 @@ repeat of Complete on each route). The kit passed `stack test`. In temporary
 copies, an incorrect filing expectation identified the trace, failing key and
 browser state. An incorrect completed reply identified the route and the
 expected and actual replay observations. [Tested filing suite](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/f2e38002adda3e11503b405175cdcd04701ad0d3/test/Traces.hs) · [Tested replay suite](https://github.com/black-belt-badger/ollama-brick-demo/blob/d0cf7a623ad1ce9aa1158d778c0e0abe6f26fb05/test/Routes.hs)
+
+## Applying typed bindings in a native reducer
+
+Both reducers select a binding list for the current state and take the first
+matching action in declaration order. `TUI.Mockup.Binding.lookupBinding`
+captures that operation. Its predicate lets the caller choose how to match
+keys. The `Maybe action` result preserves the action type of the input list,
+including a demo’s GADT mode index.
+
+| Reducer | How it matches a binding | What the demo does with the result |
+| --- | --- | --- |
+| SEC/EDGAR | Browse searches the keys enabled for the selected row. Find searches its explicit keys by physical name and excludes the `FormText` placeholder. | Browse applies navigation or quit. Find handles submit, erase and cancel, then uses its single-character fallback on unmatched input. Paste uses the local form-character filter and length limit. |
+| Ollama | A typed scene supplies the route and page. Replay compares the incoming `Key` by equality against that page’s bindings. | An unbound key preserves the session. A bound action selects a destination or quits. Entering Pause counts an attempt and reaching a result records a distinct ending. |
+
+This is a binding-list operation. Its `Nothing` means that no key matched.
+Ollama’s outer `Maybe Replay` separately represents whether the session
+continues. Filing represents quit in the browser state as `Closed`.

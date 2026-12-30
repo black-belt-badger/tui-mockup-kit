@@ -1,6 +1,6 @@
 cabal-version: 2.4
 name: tui-mockup-kit
-version: 0.1.2.0
+version: 0.1.3.0
 synopsis: Binding manifests for playable terminal UI mockups
 description: A typed vocabulary for connecting SCXML interaction and TUI Studio views.
 license: MIT

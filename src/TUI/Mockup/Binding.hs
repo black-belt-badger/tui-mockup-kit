@@ -1,11 +1,16 @@
 module TUI.Mockup.Binding
-  ( BindingOf(..), PhysicalKey(..), keyLabel, physicalName, bindEvent ) where
+  ( BindingOf(..), lookupBinding, PhysicalKey(..), keyLabel, physicalName, bindEvent ) where
 
 import Data.Char (toLower)
+import Data.Maybe (listToMaybe)
 import TUI.Mockup.Manifest (KeySpec(..))
 
 -- The action parameter can be a mode-indexed GADT in the consuming demo.
 data BindingOf key action = Bind key action
+
+-- | Return the action from the first matching binding, in declaration order.
+lookupBinding :: (key -> Bool) -> [BindingOf key action] -> Maybe action
+lookupBinding matches bindings = listToMaybe [action | Bind key action <- bindings, matches key]
 
 data PhysicalKey = Literal Char | Named String | FormText
 
