@@ -3,6 +3,7 @@
 require 'pty'
 require 'io/console'
 require 'io/nonblock'
+require 'socket'
 require 'timeout'
 require 'tempfile'
 
@@ -74,10 +75,11 @@ def check_case(mode, brick, command, controller: nil)
   reset_input = mode == :lose_input_during_restore
   read_error = %i[early_input_eio live_input_eio].include?(mode)
   write_probe = %i[output_redraw live_output_eio].include?(mode)
-  gated = read_error || write_probe || reset_write || reset_input || mode == :late_output_hup
+  gated = read_error || write_probe || reset_write || reset_input || mode == :late_controlling_hup
   if gated
-    ack_read, ack_write = IO.pipe
-    ack_read.nonblock = false
+    # The caller reports readiness on fd 3 because either tty may be gone.
+    child_control, parent_control = mode == :late_controlling_hup ? UNIXSocket.pair : IO.pipe
+    child_control.nonblock = false
   end
   separate_display = both || gated || %i[input_loss deferred_hup output_loss foreground_output_loss].include?(mode)
   display, screen = separate_display ? PTY.open : [input, slave]
@@ -90,7 +92,7 @@ def check_case(mode, brick, command, controller: nil)
   controller = :output if mode == :foreground_output_loss
   control_slave = { input: slave, output: screen }[controller]
   label = (both || controller) ? "#{mode} (ctty=#{controller || 'none'})" : mode
-  label = "#{label} #{command.last}" if mode == :late_output_hup
+  label = "#{label} #{command.last}" if mode == :late_controlling_hup
   errors = Tempfile.create('terminal-loss-stderr')
   pid = fork do
     Process.setsid
@@ -99,7 +101,7 @@ def check_case(mode, brick, command, controller: nil)
     STDIN.reopen(slave)
     STDOUT.reopen(screen)
     STDERR.reopen(errors)
-    extra_fds = ack_read ? { 3 => ack_read } : {}
+    extra_fds = child_control ? { 3 => child_control } : {}
     env = { 'TERM' => 'xterm-256color' }
     env['MOCKUP_TEST_OUTPUT_WRITE'] = '1' if (write_probe || reset_write) && brick
     env['MOCKUP_TEST_RESET_WRITE'] = '1' if reset_write
@@ -138,27 +140,28 @@ def check_case(mode, brick, command, controller: nil)
                input.write('!')
                bytes = read_frame(display, 'read EIO delivered')
                input.close if mode == :early_input_eio
-               ack_write.write('x')
+               parent_control.write('x')
                mode == :early_input_eio ? 129 : 1
              when :lose_output_during_reset
-               ack_write.write('w')
+               parent_control.write('w')
                input.close
                read_frame(display, 'output write pending')
                display.close
-               ack_write.write('x')
+               parent_control.write('x')
                129
              when :lose_input_during_restore
-               ack_write.write('r')
+               parent_control.write('r')
                display.close
                read_frame(input, 'input restore pending')
                input.close
-               ack_write.write('x')
+               parent_control.write('x')
                129
-             when :late_output_hup
-               input.close
-               read_frame(display, 'caller cleanup pending')
-               display.close
-               ack_write.write('x')
+             when :late_controlling_hup
+               first_master, controlling_master = controller == :input ? [display, input] : [input, display]
+               first_master.close
+               read_frame(parent_control, 'caller cleanup pending')
+               controlling_master.close
+               parent_control.write('x')
                129
              when :input_first
                input.close
@@ -175,11 +178,11 @@ def check_case(mode, brick, command, controller: nil)
                display.close
                129
              when :output_redraw, :live_output_eio
-               ack_write.write(mode == :live_output_eio ? 'e' : 'w')
+               parent_control.write(mode == :live_output_eio ? 'e' : 'w')
                input.write('b')
                bytes = read_frame(display, 'output write pending')
                display.close if mode == :output_redraw
-               ack_write.write('x')
+               parent_control.write('x')
                mode == :output_redraw ? 129 : 1
              when :foreground_loss, :deferred_hup, :no_signal_loss, :input_loss
                input.close
@@ -208,7 +211,7 @@ def check_case(mode, brick, command, controller: nil)
   end
   if command.include?('--defer-hup') && display.closed?
     raise "missing caller cleanup or unexpected stderr: #{diagnostic}" unless diagnostic == "caller unmasked SIGHUP\n"
-  elsif mode == :late_output_hup
+  elsif mode == :late_controlling_hup
     raise "unexpected caller stderr: #{diagnostic}" unless diagnostic == "caller cleanup finished\n"
   elsif mode == :live_input_eio
     raise "missing read EIO diagnostic: #{diagnostic}" unless diagnostic.include?('fixture read EIO')
@@ -232,7 +235,7 @@ ensure
     errors.close
     File.unlink(errors.path)
   end
-  [input, slave, display, screen, ack_read, ack_write].compact.uniq.each { |io| io.close unless io.closed? }
+  [input, slave, display, screen, child_control, parent_control].compact.uniq.each { |io| io.close unless io.closed? }
 end
 
 kit = File.expand_path('..', __dir__)
@@ -264,9 +267,9 @@ check_case(:lose_output_during_reset, brick, output_probe)
 check_case(:lose_input_during_restore, brick, output_probe)
 
 if brick
-  # Close stdout only once runTerminal has unwound to a caller's finally.
-  %w[--late-output-hup --custom-output-hup --scoped-output-hup].each do |probe|
-    check_case(:late_output_hup, true, command + [probe], controller: :output)
+  # Close the controlling master only once the runner has unwound to the caller.
+  %i[input output].product(%w[--late-hup --custom-hup --scoped-hup]).each do |controller, probe|
+    check_case(:late_controlling_hup, true, command + [probe], controller: controller)
   end
   check_case(:input_loss, true, command, controller: :output)
   # The non-controlling peer wakes poll first. Only the second close

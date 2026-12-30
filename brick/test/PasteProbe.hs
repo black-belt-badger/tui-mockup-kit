@@ -47,16 +47,16 @@ main = do
           outputLive <- hIsTerminalDevice stdout
           hPutStrLn (if outputLive then stdout else stderr) "caller unmasked SIGHUP"
         _ -> fail "caller's SIGHUP disposition changed"
-    ["--late-output-hup"] -> run `finally` waitForOutputClose
-    ["--custom-output-hup"] -> do
+    ["--late-hup"] -> run `finally` waitForControllingClose
+    ["--custom-hup"] -> do
       arrived <- newEmptyMVar
       _ <- installHandler sigHUP (Catch (putMVar arrived ())) Nothing
-      run `finally` (waitForOutputClose >> takeMVar arrived)
-    ["--scoped-output-hup"] -> runTerminalSession probe initial `finally` do
+      run `finally` (waitForControllingClose >> takeMVar arrived)
+    ["--scoped-hup"] -> runTerminalSession probe initial `finally` do
       -- This caller continues after the session and chooses its own policy.
       previous <- installHandler sigHUP Ignore Nothing
       case previous of
-        Default -> waitForOutputClose
+        Default -> waitForControllingClose
         _ -> fail "session did not restore the default SIGHUP disposition"
     _ -> run
 #else
@@ -77,13 +77,14 @@ main = do
       | otherwise = draw size state
 
 #ifdef linux_HOST_OS
--- Hold the process in caller cleanup until the supervisor has closed stdout.
-waitForOutputClose :: IO ()
-waitForOutputClose = do
-  ack <- fdToHandle 3
-  putStrLn "caller cleanup pending"
-  hFlush stdout
-  _ <- hGetChar ack
-  hClose ack
+-- Hold the process in caller cleanup while the supervisor closes the remaining PTY.
+waitForControllingClose :: IO ()
+waitForControllingClose = do
+  control <- fdToHandle 3
+  hPutStrLn control "caller cleanup pending"
+  hFlush control
+  ack <- hGetChar control
+  unless (ack == 'x') (fail "expected controlling PTY close acknowledgement")
+  hClose control
   hPutStrLn stderr "caller cleanup finished"
 #endif

@@ -709,17 +709,25 @@ An existing custom handler is restored. Callers that catch `ExitCode` and
 continue should use `runTerminalSession` to restore their signal policy on
 every path. Both entry points perform the same terminal cleanup.
 
-Run `bash brick/test/paste.sh` on Linux. The regression waits for a rendered
-keypress, closes stdin, waits for a marker from the caller's `finally`, then
-closes stdout. It requires the caller's completion marker on independent stderr
-and a normal exit of 129 within eight seconds. Controls exercise a custom
-SIGHUP handler, a scoped session, and a stdout master that stays open.
+Run `bash brick/test/paste.sh` on Linux. After a rendered keypress the supervisor
+closes the non-controlling master. The caller signals from its `finally` over a
+separate socket and waits there while the supervisor closes the controlling
+master. This works in either order, including when stdout is already gone.
+Each case requires a completion marker on independent stderr and a parent
+wait status of `WIFEXITED` with code 129 within eight seconds. Both orders
+also run with a custom SIGHUP handler and with a scoped session.
 [Regression supervisor](test/terminal-loss.rb) · [Native probe](brick/test/PasteProbe.hs)
 
 The fixed probe passed 1,500/1,500 back-to-back closes and 100/100 forced late
 closes. Temporary builds of SEC/EDGAR `9737ff5` in Find and Ollama `9e8cbc0`
 in paused Local replay each passed 500/500 back-to-back closes against this
 kit source. Their checked-in dependency pins at verification were `c51473e`.
+
+The reverse regression passed 100/100 forced stdout-first disconnects with
+stdin controlling on Linux 6.12. A traced run ended with `exit_group(129)`.
+In a temporary build with only the controlling-stdin safeguard disabled, the
+same test observed `WIFSIGNALED` and SIGHUP. The existing runner handles both
+directions. [Reverse regression #35](https://github.com/black-belt-badger/tui-mockup-kit/issues/35)
 
 ### Player read EIO on input-only disconnect
 
