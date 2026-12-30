@@ -6,7 +6,7 @@ import qualified Data.ByteString as Bytes
 import qualified Graphics.Vty as V
 import System.Environment (getArgs)
 #ifdef linux_HOST_OS
-import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent (MVar, newEmptyMVar, putMVar, runInBoundThread, takeMVar)
 import Control.Exception (bracket_, finally)
 import Control.Monad (replicateM_, unless)
 import Data.List (sort)
@@ -20,14 +20,23 @@ import System.Posix.IO (fdToHandle)
 import System.Posix.Process (executeFile)
 import System.Posix.Signals (Handler(Catch, CatchOnce, CatchInfo, CatchInfoOnce, Default, Ignore), SignalInfo(..),
                             SignalSpecificInfo(..), addSignal, blockSignals, emptySignalSet,
-                            getPendingSignals, getSignalMask, inSignalSet, installHandler, setSignalMask, sigHUP, sigINT, sigTERM, sigUSR1, unblockSignals)
+                            getPendingSignals, getSignalMask, inSignalSet, installHandler, raiseSignal, setSignalMask, sigHUP, sigINT, sigTERM, sigUSR1, unblockSignals)
 #endif
 import TUI.Mockup.Brick
 
 -- The probe exposes the runner's callback boundary to the tmux test.
 main :: IO ()
-main = do
-  args <- getArgs
+main = getArgs >>= runProbe
+
+runProbe :: [String] -> IO ()
+#ifdef linux_HOST_OS
+runProbe ("--thread-pending-sigint" : args) = runInBoundThread $ do
+  mask <- getSignalMask
+  unless (inSignalSet sigINT mask) (fail "thread-directed SIGINT needs to be blocked")
+  raiseSignal sigINT
+  runProbe args
+#endif
+runProbe args = do
   let probe = case args of
         ["--fail-first-frame"] -> terminal { drawScreen = \_ _ -> error "fixture first draw failed" }
         ["--runtime-faults"] -> terminal { drawScreen = runtimeDraw, onInput = runtimeInput }
@@ -107,12 +116,13 @@ checkpoint = checkpointWith id
 
 checkpointWith :: (IO () -> IO ()) -> Handle -> String -> IO ()
 checkpointWith duringReport control marker = do
+  tid <- getTid
   snapshot <- getSignalMask
   pending <- getPendingSignals
   let bits = sum [2 ^ (sig - 1) | sig <- [1 .. signalLimit - 1], inSignalSet sig snapshot] :: Integer
   duringReport $ do
     let intState = if inSignalSet sigINT pending then "INT=pending" else "INT=clear"
-    hPutStrLn control (unwords [show bits, intState, marker])
+    hPutStrLn control (unwords [show bits, intState, "TID=" ++ show tid, marker])
     hFlush control
     ack <- hGetChar control
     unless (ack == 'x') (fail ("missing acknowledgement for " ++ marker))
@@ -174,6 +184,7 @@ awaitDelivery arrived = do
 
 -- Query sa_mask directly. The callback runs on an RTS thread, whose blocked
 -- signals do not describe the native action that queued the callback.
+foreign import ccall unsafe "gettid" getTid :: IO CInt
 foreign import capi unsafe "signal.h value NSIG" signalLimit :: CInt
 foreign import ccall unsafe "probe_hup_mask_members" hupMaskMembers :: Ptr CInt -> IO CInt
 

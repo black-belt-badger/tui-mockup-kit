@@ -1069,6 +1069,28 @@ The supervisor rejected the clear pending bit at that checkpoint. Run
 `bash brick/test/paste.sh` for the regression.
 [Caller snapshots](brick/test/PasteProbe.hs) · [PTY assertions](test/terminal-loss.rb)
 
+### When SIGINT is pending on the caller thread
+
+The Linux probe enters `runInBoundThread`, checks that SIGINT is blocked,
+and calls `raiseSignal sigINT` once before starting Brick. At each of the five
+checkpoints above, the caller reports its Linux TID, full signal mask and
+SIGINT pending bit. While the caller waits, the supervisor reads
+`/proc/<pid>/task/<tid>/status`. For SIGINT it requires `SigPnd=1` and
+`ShdPnd=0` in the thread-directed case, and the reverse in the process-directed
+case. These values refer to the SIGINT bit in each field.
+
+On Linux 6.12.122 with GHC 9.10.3, both entry points passed 20 rounds of both
+close orders, with either PTY controlling and SIGHUP initially blocked or
+unblocked. All 320 children exited normally with status 129. Across all
+1,600 checkpoints SIGINT stayed pending on the same caller thread for each
+run. The full masks matched the table above, including `0x802` during SIGHUP
+delivery and restoration to `0x803` when SIGHUP had started blocked.
+
+A negative control sent SIGINT to the process while preserving the mask and
+the caller’s pending bit. The check rejected the reversed private and shared
+bits before takeover. Run `bash brick/test/paste.sh` for the regression.
+[Caller probe](brick/test/PasteProbe.hs) · [Queue and exit checks](test/terminal-loss.rb)
+
 ### Player read EIO on input-only disconnect
 
 On Linux 6.12 with Node 24, the player sometimes printed `read EIO` and exited

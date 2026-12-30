@@ -70,12 +70,25 @@ end
 
 # The caller samples its own mask and pending SIGINT before waiting for
 # acknowledgement. The supervisor checks SIGHUP separately.
-def checkpoint_mask(control, marker, pending_int)
+def checkpoint_mask(control, marker, pending_int, pid)
   line = Timeout.timeout(8) { control.gets }
-  match = /\A(\d+) INT=(pending|clear) #{Regexp.escape(marker)}\n\z/.match(line)
+  match = /\A(\d+) INT=(pending|clear) TID=(\d+) #{Regexp.escape(marker)}\n\z/.match(line)
   raise "expected mask and #{marker.inspect}, received #{line.inspect}" unless match
   expected = pending_int ? 'pending' : 'clear'
   raise "#{marker}: expected SIGINT #{expected}, saw #{match[2]}" unless match[2] == expected
+  if pending_int
+    # sigpending includes both queues. Check only SIGINT in the kernel fields
+    # because the concurrent SIGHUP has a separate lifecycle.
+    tid = match[3]
+    fields = File.read("/proc/#{pid}/task/#{tid}/status").scan(/^(SigPnd|ShdPnd):\s*(\h+)$/).to_h
+    private_bit, shared_bit = %w[SigPnd ShdPnd].map do |field|
+      Integer(fields.fetch(field), 16)[Signal.list.fetch('INT') - 1]
+    end
+    queues = pending_int == :thread ? [1, 0] : [0, 1]
+    unless [private_bit, shared_bit] == queues
+      raise "#{marker}: TID #{tid} SIGINT SigPnd/ShdPnd #{[private_bit, shared_bit]}, expected #{queues}"
+    end
+  end
   Integer(match[1], 10)
 end
 
@@ -129,8 +142,7 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
   label = "#{label} #{command.last}" if caller_gate
   label = "#{label} inherited=#{inherited}" if inherited
   label = "#{label} initial_mask=0x#{initial_mask.to_s(16)}" if initial_mask
-  label = "#{label} pending SIGINT" if pending_int
-  read_mask = ->(marker) { checkpoint_mask(parent_control, marker, pending_int) }
+  label = "#{label} #{pending_int}-directed pending SIGINT" if pending_int
   errors = Tempfile.create('terminal-loss-stderr')
   pid = fork do
     Process.setsid
@@ -147,6 +159,7 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
     exec(env, *command, extra_fds)
   end
 
+  read_mask = ->(marker) { checkpoint_mask(parent_control, marker, pending_int, pid) }
   custom = %i[custom blocked_custom].include?(inherited)
   info_once = %w[--info-once-hup --info-once-scoped-hup].include?(command.last)
   native_once = %w[--native-info-once-hup --native-info-once-scoped-hup].include?(command.last)
@@ -412,16 +425,18 @@ end
 # Start all RTS threads with a known mask. Assert its exact value before
 # takeover so a startup change cannot silently become the expected baseline.
 def check_inherited_sigint(command, pending_int: false)
+  pending_int = :process if pending_int == true # The original process-directed fixture option.
+  probe_args = pending_int == :thread ? ['--thread-pending-sigint'] : []
   %i[custom blocked_custom].each do |policy|
     signals = %w[INT USR2]
     signals << 'HUP' if policy == :blocked_custom
     mask = signals.sum { |name| 1 << (Signal.list.fetch(name) - 1) }
     env = ['env', '--default-signal', "--block-signal=#{signals.join(',')}"]
     # Queue a process-directed interrupt exactly once while still blocked.
-    env += ['sh', '-c', 'kill -s INT "$$" && exec "$@"', 'queue-sigint'] if pending_int
+    env += ['sh', '-c', 'kill -s INT "$$" && exec "$@"', 'queue-sigint'] if pending_int == :process
     %i[input output].product(%i[early_controlling_hup late_controlling_hup],
                              %w[--native-info-once-hup --native-info-once-scoped-hup]).each do |ctl, order, probe|
-      check_case(order, true, [*env, *command, probe], controller: ctl, inherited: policy,
+      check_case(order, true, [*env, *command, *probe_args, probe], controller: ctl, inherited: policy,
                  initial_mask: mask, pending_int: pending_int)
     end
   end
@@ -472,7 +487,8 @@ if brick
              controller: :input, inherited: :blocked)
 
   check_inherited_sigint(command)
-  check_inherited_sigint(command, pending_int: true)
+  check_inherited_sigint(command, pending_int: :process)
+  check_inherited_sigint(command, pending_int: :thread)
 
   # GNU env sets the policy before exec. All new RTS threads inherit the mask.
   policies = {
