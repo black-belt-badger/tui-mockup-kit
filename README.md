@@ -487,3 +487,10 @@ description)` in native traces. The [kit player test](test/contract.mjs) binds
 checks a callback-requested quit and physical Ctrl+C at usable and undersized
 bounds. Each demo owns which keys quit in which scenes and which keys edit,
 cancel, go back or choose an ending.
+
+Both demos verified kit revision `d4a2288c28020c07b56f4d01985ff9046a3f3bba`.
+Their local CI and generated-player terminal suites passed. In Brick all six
+filing scenarios and nine route/ending combinations passed at three sizes in
+color and monochrome. The exit probe also detected deliberately disabled echo,
+a hidden cursor and enabled bracketed paste in separate disposable tmux panes.
+[Filing quit checks](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/39a9f35ea3ad2a3f59ea3936599a95fae9474896/docs/binding-manifest.md#quitting-browse-and-find) · [Replay quit checks](https://github.com/black-belt-badger/ollama-brick-demo/blob/b8bda3e4fcf76d4d5f91122c5bd7e4074bef1e8a/docs/binding-manifest.md#quitting-the-replay)
