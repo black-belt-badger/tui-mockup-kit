@@ -75,3 +75,17 @@ Both applications start with ordered bindings between a key and a mode-specific 
 **Ollama** keeps its closed key type and maps it to physical keys. The guide puts several shortcuts in one cell for each of five reader-facing screen groups. Its manifest describes 17 playable scenes. On the pause screen `x` sends `letter_x` without a payload. The demo owns the route choices, explanations of partial replies and session progress.
 
 Both generators read their own Haskell models directly for the guide. The manifest omits explanations and the guide groups several runtime states together. The original comparison inputs are [SEC/EDGAR](https://github.com/black-belt-badger/sec-edgar-brick-demo/tree/4d39aad0fc9e44888c564badcf732ac7910494b0/design) and [Ollama](https://github.com/black-belt-badger/ollama-brick-demo/tree/bed4a6511bd27e1b3a71aa4cecd2b50b586bca53/design). Each demo's `design/check.sh` regenerates the bundle and tests a temporary key change through the guide, rendered hints and live player.
+
+## Installing and launching a demo
+
+The kit's `cli/` directory owns the Bash launcher, the pinned TUI Studio revision and build steps, and the cross-demo terminal test harness. The demos expose the same three reader commands.
+
+| Command in a demo | What runs |
+| --- | --- |
+| `bash mockup/setup.sh` | A local bootstrap runs `npm ci` with that demo's lockfile, then invokes the installed kit's `cli/setup-studio.sh` with the demo's mockup directory. The script fetches and builds the pinned renderer under `.studio/`. npm links the local Studio peer there. First setup needs Git, npm, Node 22.12+ and network access. |
+| `./play` | The kit distributes `cli/play` as a standalone executable at each demo root. Help reads the selected bundle's sibling guide even in a checkout with no installed packages. Playback uses the locally installed kit and renderer. |
+| `bash mockup/check-shared.sh OTHER_CHECKOUT` | The wrapper supplies its installation root. The kit stages the peer's manifest, named board and chart, guide and terminal test in a temporary directory, then runs the peer scenario against this installation in monochrome. The peer checkout needs the reviewed files and its trusted scenario script. |
+
+The default bundle follows the demo's files. A manifest at `docs/mockups/bindings.json` selects the original design. Otherwise the default is `docs/generated/bindings.json`. Use `--generated` to explicitly select generated output or `--manifest FILE` for a path relative to the caller. `--check` preflights a bundle without a TTY.
+
+The demo owns its dependency pins, reviewed bundles and guides, and `mockup/terminal-test.sh` with its task-specific keys, assertions and terminal sizes. On kit upgrades, copy the installed `cli/play` to the demo root and preserve its executable bit. The kit's `test/launcher.sh DEMO_ROOT` checks the copy byte-for-byte and exercises help, flag errors and missing setup in a clean fixture. The Haskell artifact build uses a separate entry point.
