@@ -38,3 +38,29 @@ export async function loadTestBundle(file) {
 
   return { ...player, start, manifest, screens, assertFrame, assertStudioSnapshot };
 }
+
+// Check a regenerated bundle with the consumer's expected wording and key trace.
+export async function assertKeyRebinding(t, directory, {
+  selectScreen, screenCount, hint, guide, steps,
+}) {
+  const bundle = await loadTestBundle(join(directory, 'bindings.json'));
+  const selected = [...bundle.screens.values()].filter(screen => selectScreen(screen.name));
+  assert.ok(selected.length > 0, 'No Studio screens selected for the rebinding check');
+  assert.equal(selected.length, screenCount, 'Unexpected number of selected Studio screens');
+
+  function assertReplacement(text, { before, after }, location) {
+    assert.ok(text.includes(after), `${location}: missing ${JSON.stringify(after)}`);
+    assert.ok(!text.includes(before), `${location}: stale ${JSON.stringify(before)}`);
+  }
+  for (const screen of selected) {
+    assertReplacement(displayLines(screen, true).join('\n'), hint, screen.name);
+  }
+  assertReplacement(readFileSync(join(directory, 'guide.md'), 'utf8'), guide, 'guide.md');
+
+  const session = await bundle.start(t);
+  for (const [key, expectedLeaf] of steps) {
+    await bundle.press(session, key);
+    assert.equal(session.activeStateIds().at(-1), expectedLeaf, `After pressing ${JSON.stringify(key)}`);
+  }
+  return session.snapshot();
+}

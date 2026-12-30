@@ -112,3 +112,9 @@ The `/testing` npm entry point exports `loadTestBundle(manifestPathOrFileURL)`. 
 - `assertStudioSnapshot(screen, name)` compares the projected ANSI with the named Studio reference. Omit the name to compare with the reference for the projected view. Each demo chooses the session steps and frames where exact equality is expected.
 
 The shared `test/contract.mjs` also probes the opening scene at and just below the board's authored widths and heights. It checks view priority, the too-small result, and preservation of chart state and data during projection. It also checks unmapped input and independent sessions. Each demo tests its own layout cutoffs in the context of a task and owns its expected labels, values, and interaction traces.
+
+### Checking a regenerated key binding
+
+After a demo edits a temporary copy of its Haskell model and regenerates the bundle, its Node test calls `assertKeyRebinding(t, directory, expectations)` from `/testing`. The demo supplies a screen-name predicate, the expected screen count, the old and new hint and guide text, and an ordered trace of physical keys and expected SCXML leaves. The helper checks every selected Studio screen and the guide for both the new wording and the absence of the old wording. It runs the trace on a fresh player session and returns the final data snapshot for domain assertions.
+
+The demo owns the source edit, compiler diagnostics and expected behavior. Common tooling #48 owns the proposed generator runner, exact output inventory, read-only drift check and explicit update mode. Common tooling #49 owns the proposed offline check that rebuilds the packaged generator and compares fresh output with the original source archive members. [Generator runner #48](https://github.com/black-belt-badger/haskell-verification-tools/issues/48) · [Source archive verification #49](https://github.com/black-belt-badger/haskell-verification-tools/issues/49)
