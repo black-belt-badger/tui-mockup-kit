@@ -1,0 +1,70 @@
+-- | Terminal plumbing shared by native, keyboard-driven mockups.
+module TUI.Mockup.Brick
+  ( Terminal(..), Input(..), runTerminal, fits, tokyoNight, rgb ) where
+
+import Brick
+import Control.Monad (when)
+import Control.Monad.IO.Class (liftIO)
+import Data.ByteString (ByteString)
+import qualified Graphics.Vty as V
+import System.Environment (lookupEnv)
+import System.Exit (ExitCode(..), exitWith)
+
+data Input = KeyPress V.Key | Paste ByteString
+
+data Terminal s = Terminal
+  { minimumSize :: (Int, Int)
+  , colors :: AttrMap
+  , drawScreen :: (Int, Int) -> s -> Widget ()
+  , onInput :: Input -> s -> Maybe s -- ^ Return Nothing for a normal quit.
+  }
+
+data Screen s = Screen { session :: s, bounds :: (Int, Int), interrupted :: Bool }
+
+-- | Width and height must both meet the requested size.
+fits :: (Int, Int) -> (Int, Int) -> Bool
+fits (width, height) (w, h) = width >= w && height >= h
+
+-- | The shared Tokyo Night foreground and background. Callers assign semantic roles.
+tokyoNight :: [(AttrName, V.Attr)] -> AttrMap
+tokyoNight = attrMap (fg (rgb 192 202 245) `V.withBackColor` rgb 26 27 38)
+
+rgb :: Int -> Int -> Int -> V.Color
+rgb = V.rgbColor
+
+-- | The executable must be linked with -threaded. Ctrl+C exits with status
+-- 130 after Brick restores the terminal. Normal quit returns to the caller.
+runTerminal :: Terminal s -> s -> IO ()
+runTerminal terminal initial = do
+  mono <- maybe False (not . null) <$> lookupEnv "NO_COLOR"
+  final <- defaultMain (app mono) (Screen initial (0,0) False)
+  when (interrupted final) (exitWith (ExitFailure 130))
+  where
+    app mono = App
+      { appDraw = \s -> [draw s]
+      , appChooseCursor = neverShowCursor
+      , appStartEvent = do
+          out <- V.outputIface <$> getVtyHandle
+          size <- liftIO $ V.displayBounds out
+          liftIO $ V.setMode out V.BracketedPaste True
+          modify (\s -> s { bounds = size })
+      , appHandleEvent = handle
+      , appAttrMap = const (if mono then attrMap V.defAttr [] else colors terminal)
+      }
+    ready s = fits (bounds s) (minimumSize terminal)
+    draw s
+      | ready s = drawScreen terminal (bounds s) (session s)
+      | otherwise = str ("Resize to " ++ show w ++ "x" ++ show h ++ "\nCtrl+C exits")
+      where (w,h) = minimumSize terminal
+    handle event = do
+      s <- get
+      let dispatch input = case onInput terminal input (session s) of
+            Nothing -> halt
+            Just next -> put s { session = next }
+      case event of
+        VtyEvent (V.EvResize w h) -> put s { bounds = (w,h) }
+        VtyEvent (V.EvKey (V.KChar 'c') [V.MCtrl]) -> put s { interrupted = True } >> halt
+        _ | not (ready s) -> pure ()
+        VtyEvent (V.EvKey k []) -> dispatch (KeyPress k)
+        VtyEvent (V.EvPaste bytes) -> dispatch (Paste bytes)
+        _ -> pure ()

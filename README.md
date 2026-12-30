@@ -244,3 +244,29 @@ The kit owns how a mockup bundle represents keys, events, views, slots and artif
 The demo generator validates its own fixture, selects a stem and writes four payloads into a caller-provided directory. Keep the short write sequences in the demos. If the names need a shared authoring API later, a pure bundle description in the kit could derive the board and chart names consistently with `manifest`. Filing field review, comparison pairs, replay text limits and per-mode shortcuts stay with their respective models. [Filing generator](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/9d5a0f169ad9a91f8ac46df763499ef747e12384/design/Generate.hs) · [Replay generator](https://github.com/black-belt-badger/ollama-brick-demo/blob/527682895c3dc508db097a5a8243cd7592222dc1/design/Generate.hs)
 
 Common tooling #48 owns the proposed runner: fresh staging, generator failure handling, exact file inventory, read-only drift checks and installation in update mode. It can verify output files without interpreting a chart or importing the kit. [Generator runner #48](https://github.com/black-belt-badger/haskell-verification-tools/issues/48)
+
+## Native Brick adapters
+
+The optional `tui-mockup-kit-brick` package under `brick/` exposes
+`TUI.Mockup.Brick`. The generator library at the repository root keeps its
+existing dependencies. A Stack consumer of both packages pins this repository
+once with `subdirs: [., brick]`. Link the native executable with `-threaded`.
+
+The two first slices had the same Brick startup, Vty bounds query, bracketed
+paste setup, resize handling, input guard, monochrome override and cleanup.
+`runTerminal` owns that lifecycle. The demo supplies the minimum dimensions,
+a color map, a drawing function and a pure input handler. Below the minimum,
+the runner shows the resize hint and preserves the session. Ctrl+C exits with
+status 130 at any size. A handler returning `Nothing` requests normal quit.
+Unmodified Vty keys and bracketed paste are distinct inputs. Both apps use
+the same Tokyo Night base colors and assign their own semantic roles.
+
+| Responsibility | SEC/EDGAR | Ollama |
+| --- | --- | --- |
+| Minimum and larger layouts | 40×10, list and filing comparison | 40×12, conversation and replay inspector |
+| Key interpretation | Browse navigation and editable Find | Typed route, review, ending and reset actions |
+| Bracketed paste | Find accepts permitted form characters | Ignored throughout replay |
+| Domain state and evidence | Selected filing, draft and match feedback | Reply, approval, costs and distinct endings |
+
+The render trees, key maps and terminal comparison tests stay with their demos.
+[First filing adapter](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/9d49e205202edc6ae0fc5d024c2dc52efcf4ff64/app/FilingApp.hs) · [First replay adapter](https://github.com/black-belt-badger/ollama-brick-demo/blob/fe775e18cba2fac3cffa072b30e17eacc4c9cf0c/app/ReplayApp.hs)
