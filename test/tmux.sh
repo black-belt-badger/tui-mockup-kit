@@ -53,3 +53,42 @@ terminal_wait_for() {
   printf 'Timed out waiting for [%s] in session %s. Last frame:\n%s\n' "$*" "$terminal_session" "$frame" >&2
   return 1
 }
+
+# Begin on a settled frame at the app's exact minimum. The caller supplies input
+# that would change this particular session if the terminal delivered it.
+terminal_resize_roundtrip() {
+  local width=$1 height=$2 pasted=$3 before guard cols rows axis frame
+  shift 3
+  before=$(capture_frame) || return 1
+  guard="Resize to ${width}x${height}"
+  for axis in width height; do
+    cols=$width rows=$height
+    if [[ $axis == width ]]; then cols=$((width - 1)); else rows=$((height - 1)); fi
+    resize_preview "$cols" "$rows"
+    terminal_wait_for "$guard" 'Ctrl+C exits' || return 1
+    frame=$(capture_frame | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d')
+    if [[ $frame != "$guard"$'\n''Ctrl+C exits' ]]; then
+      printf 'Unexpected frame at %sx%s:\n%s\n' "$cols" "$rows" "$frame" >&2
+      return 1
+    fi
+    send_keys "$@"
+    paste_text "$pasted"
+    resize_preview "$width" "$height"
+    terminal_wait_for "$before" || return 1
+    if [[ $(capture_frame) != "$before" ]]; then
+      echo "Frame changed after restoring ${width}x${height} from ${cols}x${rows}" >&2
+      return 1
+    fi
+  done
+}
+
+# Starting below the minimum must still allow a clean interrupt.
+terminal_check_small_interrupt() {
+  local width=$1 height=$2
+  shift 2
+  start_player interrupt "$width" "$((height - 1))" "$@"
+  terminal_wait_for "Resize to ${width}x${height}" 'Ctrl+C exits'
+  send_keys C-c
+  terminal_wait_for 'status=130'
+  cmp "$terminal_tty_dir/before" "$terminal_tty_dir/after"
+}

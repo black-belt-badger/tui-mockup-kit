@@ -420,3 +420,33 @@ The shared player suite passed with the archived and generated filing bundles
 and the generated replay bundle. Both demos passed `bash ci/verify.sh`, the
 generated-player tmux scenarios and the native scenarios at all three sizes.
 [Filing paste checks](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/359c1068679f5c7db73a8ac0cfac130506439fff/docs/binding-manifest.md#paste-in-browse-and-find) · [Replay paste checks](https://github.com/black-belt-badger/ollama-brick-demo/blob/6cdf71eb92a7e0b7bbf5b4cdb610595382d38e8a/docs/binding-manifest.md#paste-throughout-replay)
+
+## Resizing below the minimum
+
+The player derives a common minimum from the smallest authored viewport in every scene.
+On a terminal resize it clears and redraws using the current SCXML session.
+`project` chooses the first view that fits both dimensions and returns `null`
+when none fits. The terminal then draws the resize and interrupt hints, clipped
+to the available cells. It checks `fitsPreview` when input arrives, before
+queueing an ordinary key or pasted character. Direct calls to `press` have no
+terminal dimensions. [Player](player/preview.mjs) · [Terminal driver](player/terminal.mjs)
+
+Brick reads the display bounds at startup. An `EvResize` updates only the stored
+bounds. The runner uses the same inclusive `fits` predicate for drawing and
+input. Below either limit it draws the hint and skips the app callback for
+ordinary keys and paste. Ctrl+C is handled before this guard. At the exact
+minimum, both runners draw the existing session and accept the next key.
+[Brick runner](brick/src/TUI/Mockup/Brick.hs)
+
+The [player contract suite](test/contract.mjs) compares the input threshold
+with projection at the viewport boundaries. The [tmux checks](test/tmux.sh)
+start with a settled frame at the exact minimum, take away one column and
+then one row in separate round trips, send keys and paste at each warning,
+and compare the complete restored frame. The demos supply input meaningful
+on their current screen. They also launch the player undersized and check
+Ctrl+C, status 130 and tty restoration. The [neutral Brick probe](brick/test/paste.sh)
+runs the same round trips with observable key and paste callbacks.
+
+Find's query and selected filing belong in the filing tests. The paused route,
+partial reply, ending progress and next user-selected ending belong in the
+replay tests. Neither reducer receives a resize action.

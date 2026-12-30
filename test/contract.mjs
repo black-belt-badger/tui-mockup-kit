@@ -76,6 +76,7 @@ test('projection selects the first fitting authored view and preserves the sessi
   const data = structuredClone(session.snapshot());
   const scene = bundle.manifest.scenes.find(s => s.state === active.at(-1));
   const views = scene.views.map(view => bundle.screens.get(view.name));
+  assert.deepEqual(bundle.minimum, views.at(-1).viewport);
   const widths = new Set(), heights = new Set();
   for (const { viewport: { cols, rows } } of views) {
     widths.add(cols - 1).add(cols);
@@ -85,6 +86,7 @@ test('projection selects the first fitting authored view and preserves the sessi
   for (const width of widths) {
     for (const height of heights) {
       const expected = views.find(({ viewport }) => viewport.cols <= width && viewport.rows <= height);
+      assert.equal(bundle.fitsPreview(width, height), Boolean(expected), `input guard at ${width}x${height}`);
       const screen = bundle.project(session, width, height);
       assert.equal(screen?.name ?? null, expected?.name ?? null, `${width}x${height}`);
       assert.deepEqual(session.activeStateIds(), active);
