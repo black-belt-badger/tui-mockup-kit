@@ -88,6 +88,19 @@ Both applications start with ordered bindings between a key and a mode-specific 
 
 Both generators read their own Haskell models directly for the guide. The manifest omits explanations and the guide groups several runtime states together. The original comparison inputs are [SEC/EDGAR](https://github.com/black-belt-badger/sec-edgar-brick-demo/tree/4d39aad0fc9e44888c564badcf732ac7910494b0/design) and [Ollama](https://github.com/black-belt-badger/ollama-brick-demo/tree/bed4a6511bd27e1b3a71aa4cecd2b50b586bca53/design). Each demo's `design/check.sh` regenerates the bundle and tests a temporary key change through the guide, rendered hints and live player.
 
+### How the kit carries mode-indexed actions
+
+[`BindingOf`](src/TUI/Mockup/Binding.hs) is an ordinary two-parameter data type with one constructor, `Bind key action`. When a consumer fixes the action parameter to a GADT at a particular index, GHC checks every entry in its binding list against that index. The kit can preserve binding order and project physical keys without knowing what the index means.
+
+| Model decision | SEC/EDGAR | Ollama |
+| --- | --- | --- |
+| What selects legal actions? | Separate `[Binding Browse]` and `[Binding Find]` tables. | Matching `Page m` selects actions of the same phase in `bindings route page`. |
+| What can vary within one index? | Within Browse, the selected filing controls which navigation keys are enabled. | In Draft, Enter starts a local replay or opens a cloud review. The three endings share one Finished phase. |
+| What needs an existential type? | `Field Filing` packages differently typed record selectors with matching formatters in one list. | `Scene` packages pages of different phases in one route/page list. |
+| Who defines physical keys? | The demo uses the kit’s `PhysicalKey` directly, including `FormText`. | The demo defines `Key` and translates it to `PhysicalKey` when generating artifacts. |
+
+Keep the present API. Neither action GADT encodes the destination of a transition. The demos separately choose targets, available scenes and the meaning of each shortcut. A shared page type or transition class would still need each consumer to supply its scene and transition rules. Revisit extraction when two consumers need the same operation on indexed values beyond pairing a key with an action. [Filing model](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/d2cd7000f8f1b129d56c458cd312033efd51e96d/design/Model.hs) · [Replay model](https://github.com/black-belt-badger/ollama-brick-demo/blob/0ec477f17c4867eb0668719806f16f005d811986/design/Model.hs)
+
 ### Where model-to-manifest projection stops
 
 Both `Bindings.hs` modules read ordered `Bind key action` values and call `bindEvent` with a physical key, chart event name and payload flag. `manifest` serializes each `SceneSpec` with its paste policy and ordered views/slots. The chart uses the action to define transitions and effects. A manifest entry only needs enough information to dispatch an input and project the resulting state.
