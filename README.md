@@ -76,6 +76,18 @@ Both applications start with ordered bindings between a key and a mode-specific 
 
 Both generators read their own Haskell models directly for the guide. The manifest omits explanations and the guide groups several runtime states together. The original comparison inputs are [SEC/EDGAR](https://github.com/black-belt-badger/sec-edgar-brick-demo/tree/4d39aad0fc9e44888c564badcf732ac7910494b0/design) and [Ollama](https://github.com/black-belt-badger/ollama-brick-demo/tree/bed4a6511bd27e1b3a71aa4cecd2b50b586bca53/design). Each demo's `design/check.sh` regenerates the bundle and tests a temporary key change through the guide, rendered hints and live player.
 
+### Where model-to-manifest projection stops
+
+Both `Bindings.hs` modules read ordered `Bind key action` values and call `bindEvent` with a physical key, chart event name and payload flag. `manifest` serializes each `SceneSpec` with its paste policy and ordered views/slots. The chart uses the action to define transitions and effects. A manifest entry only needs enough information to dispatch an input and project the resulting state.
+
+| Design choice | Filing manifest | Replay manifest |
+| --- | --- | --- |
+| Scene enumeration | Four fixture rows plus two Find scenes. Row position restricts available navigation. | Seventeen route/page combinations. Local skips Review; every route has three endings. |
+| Event and payload | Literal shortcuts and the text fallback send `char` with the character. Find accepts paste. | The closed replay key type maps to physical keys. `x` sends `letter_x`; every scene ignores paste and sends events without key payloads. |
+| View projection | 18 ordered view entries reuse eight named templates. The selection, comparison, query and compact-content slots depend on the scene. | 51 entries name 51 templates. Progress, reply and ending flags depend on page and size. |
+
+Retain the existing `BindingOf`, physical key spelling, `bindEvent`, manifest vocabulary, serializer and player preflight as the shared API. For example, both demos normalize Esc to physical `escape`; the filing chart expects event `escape` and the replay chart expects `esc`. A generic scene builder would need callbacks for enumeration, allowed bindings, event names, payloads, paste policy and views. The small list traversals are clearer at the point where each model makes those decisions. [Filing projection](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/630f90642920dc3b0f0e551da3ecf23f2e425a1d/design/Bindings.hs) · [Replay projection](https://github.com/black-belt-badger/ollama-brick-demo/blob/34f574bb902183fa45a2f2c6a086319474933935/design/Bindings.hs)
+
 ## Installing and launching a demo
 
 The kit's `cli/` directory owns the Bash launcher, the pinned TUI Studio revision and build steps, and the cross-demo terminal test harness. The demos expose the same three reader commands.
