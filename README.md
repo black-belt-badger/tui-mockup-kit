@@ -89,3 +89,17 @@ The kit's `cli/` directory owns the Bash launcher, the pinned TUI Studio revisio
 The default bundle follows the demo's files. A manifest at `docs/mockups/bindings.json` selects the original design. Otherwise the default is `docs/generated/bindings.json`. Use `--generated` to explicitly select generated output or `--manifest FILE` for a path relative to the caller. `--check` preflights a bundle without a TTY.
 
 The demo owns its dependency pins, reviewed bundles and guides, and `mockup/terminal-test.sh` with its task-specific keys, assertions and terminal sizes. On kit upgrades, copy the installed `cli/play` to the demo root and preserve its executable bit. The kit's `test/launcher.sh DEMO_ROOT` checks the copy byte-for-byte and exercises help, flag errors and missing setup in a clean fixture. The Haskell artifact build uses a separate entry point.
+
+## Writing a terminal scenario
+
+From the demo root, source the installed kit's `test/tmux.sh` in Bash and call `terminal_test_init`. It creates a private tmux socket and installs an exit trap to remove the server and temporary files. Call `start_player SESSION WIDTH HEIGHT [PLAYER_ARG ...]` to run `./play` in a new session. Later operations target the most recently started session.
+
+| Operation | What the scenario controls |
+| --- | --- |
+| `send_keys KEY ...` and `paste_text TEXT` | Physical keys and bracketed paste input. |
+| `resize_preview WIDTH HEIGHT` | Dimensions at each step. |
+| `terminal_wait_for TEXT [TEXT ...]` | Literal strings that must appear together in one decoded frame. A timeout prints the last frame. |
+| `capture_frame -e` | Capture with styling escapes so a scenario can check monochrome rendering. |
+| `terminal_wait_for 'status=0'` and `cmp "$terminal_tty_dir/before" "$terminal_tty_dir/after"` | Expected exit status and whether to assert tty restoration. Each session gets its own snapshots. |
+
+SEC/EDGAR chooses filing lookup inputs and expected rows. Ollama chooses replay routes, costs, endings and the screens that must show its offline marker. Both demos choose the terminal sizes and expected rendering at those sizes.
