@@ -84,7 +84,7 @@ def checkpoint_mask(control, marker, pending_int, pid)
     private_bit, shared_bit = %w[SigPnd ShdPnd].map do |field|
       Integer(fields.fetch(field), 16)[Signal.list.fetch('INT') - 1]
     end
-    queues = pending_int == :thread ? [1, 0] : [0, 1]
+    queues = { thread: [1, 0], process: [0, 1], both: [1, 1] }.fetch(pending_int)
     unless [private_bit, shared_bit] == queues
       raise "#{marker}: TID #{tid} SIGINT SigPnd/ShdPnd #{[private_bit, shared_bit]}, expected #{queues}"
     end
@@ -142,7 +142,7 @@ def check_case(mode, brick, command, controller: nil, inherited: nil, second_hup
   label = "#{label} #{command.last}" if caller_gate
   label = "#{label} inherited=#{inherited}" if inherited
   label = "#{label} initial_mask=0x#{initial_mask.to_s(16)}" if initial_mask
-  label = "#{label} #{pending_int}-directed pending SIGINT" if pending_int
+  label = "#{label} pending SIGINT=#{pending_int}" if pending_int
   errors = Tempfile.create('terminal-loss-stderr')
   pid = fork do
     Process.setsid
@@ -426,14 +426,14 @@ end
 # takeover so a startup change cannot silently become the expected baseline.
 def check_inherited_sigint(command, pending_int: false)
   pending_int = :process if pending_int == true # The original process-directed fixture option.
-  probe_args = pending_int == :thread ? ['--thread-pending-sigint'] : []
+  probe_args = %i[thread both].include?(pending_int) ? ['--thread-pending-sigint'] : []
   %i[custom blocked_custom].each do |policy|
     signals = %w[INT USR2]
     signals << 'HUP' if policy == :blocked_custom
     mask = signals.sum { |name| 1 << (Signal.list.fetch(name) - 1) }
     env = ['env', '--default-signal', "--block-signal=#{signals.join(',')}"]
     # Queue a process-directed interrupt exactly once while still blocked.
-    env += ['sh', '-c', 'kill -s INT "$$" && exec "$@"', 'queue-sigint'] if pending_int == :process
+    env += ['sh', '-c', 'kill -s INT "$$" && exec "$@"', 'queue-sigint'] if %i[process both].include?(pending_int)
     %i[input output].product(%i[early_controlling_hup late_controlling_hup],
                              %w[--native-info-once-hup --native-info-once-scoped-hup]).each do |ctl, order, probe|
       check_case(order, true, [*env, *command, *probe_args, probe], controller: ctl, inherited: policy,
@@ -489,6 +489,7 @@ if brick
   check_inherited_sigint(command)
   check_inherited_sigint(command, pending_int: :process)
   check_inherited_sigint(command, pending_int: :thread)
+  check_inherited_sigint(command, pending_int: :both)
 
   # GNU env sets the policy before exec. All new RTS threads inherit the mask.
   policies = {

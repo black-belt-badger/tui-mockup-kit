@@ -1091,6 +1091,14 @@ the caller’s pending bit. The check rejected the reversed private and shared
 bits before takeover. Run `bash brick/test/paste.sh` for the regression.
 [Caller probe](brick/test/PasteProbe.hs) · [Queue and exit checks](test/terminal-loss.rb)
 
+The combined case queues one SIGINT for the process before exec and one on
+the bound caller thread before Brick takes over. The supervisor requires the
+SIGINT bit in both `SigPnd` and `ShdPnd` at each checkpoint. All 320 trials
+of the same matrix exited normally with 129. All 1,600 samples matched the
+full masks above and retained both bits on the same caller TID per run.
+Omitting either send in separate controls failed the first checkpoint even
+though the caller still reported SIGINT pending.
+
 ### Player read EIO on input-only disconnect
 
 On Linux 6.12 with Node 24, the player sometimes printed `read EIO` and exited
