@@ -494,3 +494,26 @@ filing scenarios and nine route/ending combinations passed at three sizes in
 color and monochrome. The exit probe also detected deliberately disabled echo,
 a hidden cursor and enabled bracketed paste in separate disposable tmux panes.
 [Filing quit checks](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/39a9f35ea3ad2a3f59ea3936599a95fae9474896/docs/binding-manifest.md#quitting-browse-and-find) · [Replay quit checks](https://github.com/black-belt-badger/ollama-brick-demo/blob/b8bda3e4fcf76d4d5f91122c5bd7e4074bef1e8a/docs/binding-manifest.md#quitting-the-replay)
+
+## Startup and the first frame
+
+| Stage | Generated player | Native Brick runner |
+| --- | --- | --- |
+| Before taking the tty | `./play` selects the bundle and handles help and setup errors. The player reads the manifest, compiles the chart, starts a temporary session and validates the bindings and views. `--check` exits here with status 0 for a valid bundle, including with redirected streams. | Each demo handles its overview, help and argument errors. Its interactive option calls `runTerminal`, which checks stdin, stdout and `TERM` before invoking Vty. |
+| Taking ownership | With two ttys and `TERM` other than `dumb`, the player starts the live SCXML session, installs cleanup and input handlers, enables raw input, enters the alternate screen, hides the cursor, enables bracketed paste and draws at the current dimensions. | Brick creates a Vty handle. In `appStartEvent` the runner reads the actual display bounds and enables bracketed paste. The first draw receives the demo’s initial state and uses the configured monochrome or color attributes. |
+| Failure | Invalid bundles, redirected interactive input or output, and `TERM=dumb` exit 1 before takeover. A first-frame exception uses the driver's error exit, restores the shell and exits 1. | The same tty preflight rejects unsupported interactive launches with status 1. The kit shuts down an acquired handle if its startup hook throws. Brick 2.9 shuts down the Vty context when the render loop throws, including an exception in the first draw. |
+
+The old native runner could wait for input with redirected stdout or a dumb
+terminal. The shared preflight prevents both cases. An undersized **interactive**
+terminal is a successful startup in either runner. The first frame displays the
+resize prompt, and the domain session is already initialized.
+[Player launcher](cli/play) · [Player driver](player/terminal.mjs) · [Brick runner](brick/src/TUI/Mockup/Brick.hs) · [Brick 2.9 lifecycle](https://github.com/jtdaugherty/brick/blob/2.9/src/Brick/Main.hs)
+
+The kit tests terminal eligibility, takeover modes, preflight errors and
+restoration after an injected first-frame failure. From a configured demo,
+run `bash mockup/node_modules/@black-belt-badger/tui-mockup-kit/test/player-startup.sh`.
+From the kit, run `bash brick/test/paste.sh` for the neutral native probe.
+These checks use private tmux panes with a connected tty. Failures inside a
+platform backend before it returns a Vty handle are backend-specific.
+Each demo owns its native launch option, initial selection or route, fixture
+labels and first-frame assertions.

@@ -91,3 +91,15 @@ terminal_check_small_interrupt() {
   send_keys C-c
   terminal_wait_for_exit 130
 }
+
+# Call after observing a first frame, while the app owns the pane.
+terminal_check_takeover() {
+  local modes tty flags
+  flags=$(terminal_tmux display-message -p -t "$terminal_session" '#{alternate_on} #{cursor_flag}')
+  tty=$(terminal_tmux display-message -p -t "$terminal_session" '#{pane_tty}')
+  modes=" $(LC_ALL=C stty -a < "$tty" | tr ';\n' '  ') "
+  if [[ $flags != '1 0' || $modes != *' -icanon '* || $modes != *' -echo '* ]]; then
+    printf 'Expected alternate screen, hidden cursor, noncanonical input and echo off. Got %s\n%s\n' "$flags" "$modes" >&2
+    return 1
+  fi
+}

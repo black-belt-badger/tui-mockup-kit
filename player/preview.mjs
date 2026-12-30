@@ -151,9 +151,14 @@ export async function loadPlayer(file) {
 
   async function start() {
     const session = await createSession(chart);
-    session.start();
-    await session.settled();
-    return session;
+    try {
+      session.start();
+      await session.settled();
+      return session;
+    } catch (error) {
+      session.dispose();
+      throw error;
+    }
   }
 
   // Check every scene before switching the terminal into raw mode.

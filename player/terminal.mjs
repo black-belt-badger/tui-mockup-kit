@@ -4,10 +4,11 @@ import { loadPlayer, displayLines } from './preview.mjs';
 
 const [file, ...flags] = process.argv.slice(2);
 const mono = flags.includes('--mono') || Boolean(process.env.NO_COLOR);
-const player = await loadPlayer(file).catch(error => {
+function failStartup(error) {
   console.error(file + ': ' + error.message);
   process.exit(1);
-});
+}
+const player = await loadPlayer(file).catch(failStartup);
 const { start, press, project, minimum, fitsPreview } = player;
 if (flags.includes('--check')) {
   console.log('OK ' + file + ' (' + player.sceneCount + ' scenes, minimum ' + minimum.cols + 'x' + minimum.rows + ')');
@@ -18,9 +19,10 @@ if (!stdin.isTTY || !stdout.isTTY || process.env.TERM === 'dumb') {
   process.exit(1);
 }
 
-const session = await start();
+const session = await start().catch(failStartup);
 const originalRaw = stdin.isRaw;
 let closed = false;
+let screenRequested = false;
 let pasting = false;
 let pending = Promise.resolve();
 let scheduled;
@@ -33,9 +35,9 @@ function close(code = 0, error) {
   stdout.removeListener('resize', resize);
   stdin.pause();
   try {
-    stdin.setRawMode(originalRaw);
+    if (stdin.isRaw !== originalRaw) stdin.setRawMode(originalRaw);
   } finally {
-    stdout.write('\x1b[0m\x1b[?2004l\x1b[?25h\x1b[?1049l');
+    if (screenRequested && !stdout.destroyed) stdout.write('\x1b[0m\x1b[?2004l\x1b[?25h\x1b[?1049l');
     session.dispose();
   }
   if (error) console.error(error);
@@ -80,6 +82,7 @@ function onKey(text, key) {
 for (const [signal, code] of [['SIGHUP', 129], ['SIGINT', 130], ['SIGTERM', 143]]) {
   process.once(signal, () => close(code));
 }
+stdout.on('error', error => close(1, error));
 stdin.once('end', () => close());
 stdin.once('error', error => close(1, error));
 try {
@@ -87,6 +90,7 @@ try {
   emitKeypressEvents(stdin, { escapeCodeTimeout: 75 });
   stdin.on('keypress', onKey);
   stdout.on('resize', resize);
+  screenRequested = true;
   stdout.write('\x1b[?1049h\x1b[?25l\x1b[?2004h');
   draw(true);
 } catch (error) { close(1, error); }

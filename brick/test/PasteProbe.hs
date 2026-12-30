@@ -3,11 +3,17 @@ module Main (main) where
 import Brick (attrMap, str)
 import qualified Data.ByteString as Bytes
 import qualified Graphics.Vty as V
+import System.Environment (getArgs)
 import TUI.Mockup.Brick
 
 -- The probe exposes the runner's callback boundary to the tmux test.
 main :: IO ()
-main = runTerminal terminal (0 :: Int, Bytes.empty, ' ')
+main = do
+  args <- getArgs
+  let probe = if args == ["--fail-first-frame"]
+              then terminal { drawScreen = \_ _ -> error "fixture first draw failed" }
+              else terminal
+  runTerminal probe (0 :: Int, Bytes.empty, ' ')
   where
     terminal = Terminal (40, 10) (attrMap V.defAttr []) draw input
     draw _ (count, bytes, key) =

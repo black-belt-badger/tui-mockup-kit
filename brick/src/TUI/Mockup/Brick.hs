@@ -3,12 +3,14 @@ module TUI.Mockup.Brick
   ( Terminal(..), Input(..), decodeVtyKey, runTerminal, fits, tokyoNight, rgb ) where
 
 import Brick
-import Control.Monad (when)
+import Control.Exception (onException)
+import Control.Monad (unless, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString (ByteString)
 import qualified Graphics.Vty as V
 import System.Environment (lookupEnv)
-import System.Exit (ExitCode(..), exitWith)
+import System.Exit (ExitCode(..), die, exitWith)
+import System.IO (hIsTerminalDevice, stdin, stdout)
 import TUI.Mockup.Binding (PhysicalKey(..))
 
 data Input = KeyPress V.Key | Paste ByteString
@@ -51,6 +53,11 @@ rgb = V.rgbColor
 -- 130 after Brick restores the terminal. Normal quit returns to the caller.
 runTerminal :: Terminal s -> s -> IO ()
 runTerminal terminal initial = do
+  inputTTY <- hIsTerminalDevice stdin
+  outputTTY <- hIsTerminalDevice stdout
+  term <- lookupEnv "TERM"
+  unless (inputTTY && outputTTY && term /= Just "dumb") $
+    die "Open the interactive demo in a terminal with ANSI support."
   mono <- maybe False (not . null) <$> lookupEnv "NO_COLOR"
   final <- defaultMain (app mono) (Screen initial (0,0) False)
   when (interrupted final) (exitWith (ExitFailure 130))
@@ -59,9 +66,13 @@ runTerminal terminal initial = do
       { appDraw = \s -> [draw s]
       , appChooseCursor = neverShowCursor
       , appStartEvent = do
-          out <- V.outputIface <$> getVtyHandle
-          size <- liftIO $ V.displayBounds out
-          liftIO $ V.setMode out V.BracketedPaste True
+          vty <- getVtyHandle
+          let out = V.outputIface vty
+          -- Brick 2.9 runs this hook before the event loop's exception handler.
+          size <- liftIO $ (do
+            bounds' <- V.displayBounds out
+            V.setMode out V.BracketedPaste True
+            pure bounds') `onException` V.shutdown vty
           modify (\s -> s { bounds = size })
       , appHandleEvent = handle
       , appAttrMap = const (if mono then attrMap V.defAttr [] else colors terminal)
