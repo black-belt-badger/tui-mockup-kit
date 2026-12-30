@@ -551,3 +551,9 @@ From a configured demo, run
 From the kit, run `bash brick/test/paste.sh`. The filing demo owns the Find
 miss and subsequent edit or cancel. The replay demo owns Stopped, Incomplete,
 their usage evidence and reset. Those are ordinary interactive states.
+
+Both demos verified kit revision `4e5cdecd4ffa869c5d84ecc5e2e4207171f9672c`.
+All four player and three native fatal probes passed. Local CI regenerated
+the four artifacts byte for byte in each demo. The six filing and nine replay
+route/ending scenarios passed in Brick at three sizes, in color and monochrome.
+[Filing miss](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/9406cb9fc6f9496a43e8ed32724015f9376bf68a/docs/binding-manifest.md#find-misses-and-runtime-exceptions) · [Incomplete replay](https://github.com/black-belt-badger/ollama-brick-demo/blob/1a1484d297a456df7e0066927a67de8e6497e316/docs/binding-manifest.md#incomplete-replay-and-runtime-exceptions)
