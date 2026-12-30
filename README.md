@@ -414,3 +414,9 @@ owns the decision to ignore paste in every scene, including Pause where typed
 `x` drops the connection. Those outcomes are checked in the demos. Both paths
 rely on the terminal to mark a paste; ordinary unmarked typing follows the key
 bindings.
+
+Both demos verified kit revision `e981da42e769e226e9c8b5475718761ef61f322b`.
+The shared player suite passed with the archived and generated filing bundles
+and the generated replay bundle. Both demos passed `bash ci/verify.sh`, the
+generated-player tmux scenarios and the native scenarios at all three sizes.
+[Filing paste checks](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/359c1068679f5c7db73a8ac0cfac130506439fff/docs/binding-manifest.md#paste-in-browse-and-find) · [Replay paste checks](https://github.com/black-belt-badger/ollama-brick-demo/blob/6cdf71eb92a7e0b7bbf5b4cdb610595382d38e8a/docs/binding-manifest.md#paste-throughout-replay)
