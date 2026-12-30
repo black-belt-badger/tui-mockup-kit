@@ -639,3 +639,9 @@ observed termination by SIGHUP instead of a normal exit with code 129. The two
 produce the same shell status but distinct parent wait statuses. The unchanged
 strict assertion passed on the next 60 isolated disconnects and in the full
 rerun. The cause of that intermittent result is unresolved.
+
+Both demos pin kit `7b3c00b8926af0d9991aa49134db56ebab50f79b` in Stack and
+npm. Their local CI regenerated all four artifacts byte-for-byte. The six
+filing scenarios and nine replay route/ending combinations passed at three
+sizes in color and monochrome. Both cross-demo generated-player runs passed.
+[Find draft verification](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/03f41927edb2f32143d80a0c01d1f4506919ec32/docs/binding-manifest.md#suspend-and-resume) · [Paused replay verification](https://github.com/black-belt-badger/ollama-brick-demo/blob/f46a529b8cd6e94cfb347cee968065635123e2cf/docs/binding-manifest.md#suspend-and-resume)
