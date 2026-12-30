@@ -1,5 +1,5 @@
 {-# LANGUAGE CPP #-}
-module TUI.Mockup.Brick.Lifetime (Lifecycle(..), withLifecycleEvents, stopProcess, supportsSuspend, saveInputMode, guardVtyResume, guardVtyOutput, shutdownTerminal) where
+module TUI.Mockup.Brick.Lifetime (Lifecycle(..), Lifetime(..), withLifecycleEvents, stopProcess, supportsSuspend, saveInputMode, guardVtyResume, guardVtyOutput, shutdownTerminal) where
 
 import Brick.BChan (BChan)
 import qualified Graphics.Vty as V
@@ -8,7 +8,7 @@ import System.Exit (ExitCode(..))
 #ifndef mingw32_HOST_OS
 import Brick.BChan (newBChan, writeBChan)
 import Control.Concurrent (forkIO, killThread, newEmptyMVar, putMVar, readMVar, runInBoundThread, takeMVar, tryPutMVar)
-import Control.Exception (bracket, finally)
+import Control.Exception (bracket, bracketOnError, finally, fromException, mask, throwIO, try)
 import Control.Monad (void, when)
 import Foreign.C.Error (Errno(..), eIO, throwErrnoIfMinus1Retry)
 import Foreign.C.Types (CInt(..))
@@ -19,7 +19,7 @@ import System.Posix.Types (Fd(..))
 import System.IO (hIsTerminalDevice, stdout)
 import System.IO.Error (catchIOError, ioeGetLocation)
 import GHC.IO.Exception (ioe_errno)
-import System.Posix.Signals (Handler(Catch), addSignal, emptySignalSet, getSignalMask, setSignalMask, unblockSignals, installHandler, raiseSignal, sigHUP, sigSTOP, sigTERM, sigTSTP)
+import System.Posix.Signals (Handler(Catch, Default, Ignore), addSignal, emptySignalSet, getSignalMask, setSignalMask, unblockSignals, installHandler, raiseSignal, sigHUP, sigSTOP, sigTERM, sigTSTP)
 
 #ifdef linux_HOST_OS
 import Control.Exception (mask_)
@@ -34,6 +34,7 @@ foreign import ccall safe "mockup_wait_tty_hangup" waitTtyHangup :: Fd -> IO CIn
 #endif
 
 data Lifecycle = Exit ExitCode | Suspend
+data Lifetime = Executable | Session
 
 supportsSuspend :: Bool
 stopProcess :: IO ()
@@ -107,12 +108,12 @@ guardVtyOutput = id
 #endif
 
 -- Deliver lifecycle events through Brick's event loop. Vty remains the sole
--- reader of stdin. Restore the caller's signal handlers when the runner ends.
-withLifecycleEvents :: (Maybe (BChan Lifecycle) -> IO a) -> IO a
+-- reader of stdin.
+withLifecycleEvents :: Lifetime -> (Maybe (BChan Lifecycle) -> IO a) -> IO a
 #ifdef mingw32_HOST_OS
-withLifecycleEvents action = action Nothing
+withLifecycleEvents _ action = action Nothing
 #else
-withLifecycleEvents action = do
+withLifecycleEvents lifetime action = do
   channel <- newBChan 8
   delivered <- newEmptyMVar
   let notify = writeBChan channel
@@ -129,22 +130,35 @@ withLifecycleEvents action = do
         bracket (forkIO (watch r `finally` putMVar done ()))
                 (\tid -> fdWrite w "x" >> killThread tid >> takeMVar done)
                 (const (action (Just channel)))
-      -- Either endpoint can wake the watcher. Check the controlling PTY
-      -- again at teardown: it may have closed while its peer was being
-      -- cleaned up. A POLLHUP can precede the kernel's SIGHUP delivery.
-      settleHup inputHup outputHup = do
-        let lost owner fd = if owner == 0 then pure False else (/= 0) <$> ttyHungUp fd
-        inputLost <- lost inputHup stdInput
-        outputLost <- lost outputHup stdOutput
-        when (inputLost || outputLost) $ runInBoundThread $
-          bracket getSignalMask setSignalMask $ \_ -> do
-            unblockSignals (addSignal sigHUP emptySignalSet)
-            readMVar delivered
-  handler sigHUP onHup $ do
-    inputHup <- ttySendsHup stdInput
-    outputHup <- ttySendsHup stdOutput
-    handler sigTERM (notify (Exit (ExitFailure 143))) $ handler sigTSTP (notify Suspend) $
-      runWatcher `finally` settleHup inputHup outputHup
+      restoreHup disposition = void (installHandler sigHUP disposition Nothing)
+      finishHup previous inputOwner outputOwner result = do
+        inputLost <- (/= 0) <$> ttyHungUp stdInput
+        outputLost <- (/= 0) <$> ttyHungUp stdOutput
+        if (inputOwner && inputLost) || (outputOwner && outputLost)
+          then do
+            -- POLLHUP can precede kernel delivery, including on an inherited
+            -- blocked mask. Consume the HUP before handing back this terminal.
+            runInBoundThread $ bracket getSignalMask setSignalMask $ \_ -> do
+              unblockSignals (addSignal sigHUP emptySignalSet)
+              readMVar delivered
+            restoreHup previous
+          else case (lifetime, previous, result) of
+            -- The controlling master is still live. Its peer has hung up and
+            -- the CLI is unwinding exit 129. A final poll cannot rule out a
+            -- kernel HUP between restoring SIG_DFL and process exit.
+            (Executable, Default, Left err)
+              | fromException err == Just (ExitFailure 129)
+              , (outputOwner && inputLost) || (inputOwner && outputLost) -> restoreHup Ignore
+            _ -> restoreHup previous
+  result <- mask $ \restore -> bracketOnError
+    (installHandler sigHUP (Catch onHup) Nothing) restoreHup $ \previous -> do
+      inputOwner <- (/= 0) <$> ttySendsHup stdInput
+      outputOwner <- (/= 0) <$> ttySendsHup stdOutput
+      result <- try $ restore $ handler sigTERM (notify (Exit (ExitFailure 143))) $
+        handler sigTSTP (notify Suspend) runWatcher
+      finishHup previous inputOwner outputOwner result
+      pure result
+  either throwIO pure result
 #endif
 
 shutdownTerminal :: ExitCode -> V.Vty -> IO ()

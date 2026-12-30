@@ -74,7 +74,7 @@ def check_case(mode, brick, command, controller: nil)
   reset_input = mode == :lose_input_during_restore
   read_error = %i[early_input_eio live_input_eio].include?(mode)
   write_probe = %i[output_redraw live_output_eio].include?(mode)
-  gated = read_error || write_probe || reset_write || reset_input
+  gated = read_error || write_probe || reset_write || reset_input || mode == :late_output_hup
   if gated
     ack_read, ack_write = IO.pipe
     ack_read.nonblock = false
@@ -90,6 +90,7 @@ def check_case(mode, brick, command, controller: nil)
   controller = :output if mode == :foreground_output_loss
   control_slave = { input: slave, output: screen }[controller]
   label = (both || controller) ? "#{mode} (ctty=#{controller || 'none'})" : mode
+  label = "#{label} #{command.last}" if mode == :late_output_hup
   errors = Tempfile.create('terminal-loss-stderr')
   pid = fork do
     Process.setsid
@@ -153,6 +154,12 @@ def check_case(mode, brick, command, controller: nil)
                input.close
                ack_write.write('x')
                129
+             when :late_output_hup
+               input.close
+               read_frame(display, 'caller cleanup pending')
+               display.close
+               ack_write.write('x')
+               129
              when :input_first
                input.close
                display.close
@@ -201,6 +208,8 @@ def check_case(mode, brick, command, controller: nil)
   end
   if command.include?('--defer-hup') && display.closed?
     raise "missing caller cleanup or unexpected stderr: #{diagnostic}" unless diagnostic == "caller unmasked SIGHUP\n"
+  elsif mode == :late_output_hup
+    raise "unexpected caller stderr: #{diagnostic}" unless diagnostic == "caller cleanup finished\n"
   elsif mode == :live_input_eio
     raise "missing read EIO diagnostic: #{diagnostic}" unless diagnostic.include?('fixture read EIO')
   elsif mode == :live_output_eio
@@ -255,6 +264,11 @@ check_case(:lose_output_during_reset, brick, output_probe)
 check_case(:lose_input_during_restore, brick, output_probe)
 
 if brick
+  # Close stdout only once runTerminal has unwound to a caller's finally.
+  %w[--late-output-hup --custom-output-hup --scoped-output-hup].each do |probe|
+    check_case(:late_output_hup, true, command + [probe], controller: :output)
+  end
+  check_case(:input_loss, true, command, controller: :output)
   # The non-controlling peer wakes poll first. Only the second close
   # generates the HUP that the caller will unmask after runTerminal.
   check_case(:lose_output_during_reset, true, command + ['--defer-hup'], controller: :output)

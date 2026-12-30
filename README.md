@@ -689,6 +689,38 @@ and `bash brick/test/paste.sh`. At verification time, SEC/EDGAR `dd682c5`
 and Ollama `c649e30` both pinned kit `f8190e3`.
 [Shared PTY tests](test/terminal-loss.rb) · [Brick teardown](brick/src/TUI/Mockup/Brick/Lifetime.hs) · [Player teardown](player/terminal.mjs)
 
+### Controlling stdout closes after Brick teardown
+
+With kit `c51473e`, closing stdin and then controlling stdout back-to-back
+killed the kit probe with SIGHUP in 3 of 1,500 launches on Linux 6.12.
+The other 1,497 exited normally with 129. A syscall trace with the second
+close held until caller cleanup showed the final poll of stdout
+returning zero. Brick then restored `SIG_DFL`, the parent closed the stdout master,
+and the kernel delivered SIGHUP (`SI_KERNEL`). The parent recorded
+`WIFSIGNALED` and signal 1. Waiting for an already-pending SIGHUP cannot
+cover a master that is still open.
+
+For executables, `runTerminal` now changes an inherited default SIGHUP
+disposition directly from its handler to `SIG_IGN` when unwinding exit 129
+after a confirmed peer hangup with the session leader's controlling PTY
+still live. This also covers a controlling stdin and a disconnected stdout.
+The disposition lasts through process exit, including caller finalizers.
+An existing custom handler is restored. Callers that catch `ExitCode` and
+continue should use `runTerminalSession` to restore their signal policy on
+every path. Both entry points perform the same terminal cleanup.
+
+Run `bash brick/test/paste.sh` on Linux. The regression waits for a rendered
+keypress, closes stdin, waits for a marker from the caller's `finally`, then
+closes stdout. It requires the caller's completion marker on independent stderr
+and a normal exit of 129 within eight seconds. Controls exercise a custom
+SIGHUP handler, a scoped session, and a stdout master that stays open.
+[Regression supervisor](test/terminal-loss.rb) · [Native probe](brick/test/PasteProbe.hs)
+
+The fixed probe passed 1,500/1,500 back-to-back closes and 100/100 forced late
+closes. Temporary builds of SEC/EDGAR `9737ff5` in Find and Ollama `9e8cbc0`
+in paused Local replay each passed 500/500 back-to-back closes against this
+kit source. Their checked-in dependency pins at verification were `c51473e`.
+
 ### Player read EIO on input-only disconnect
 
 On Linux 6.12 with Node 24, the player sometimes printed `read EIO` and exited

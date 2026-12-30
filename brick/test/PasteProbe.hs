@@ -6,12 +6,14 @@ import qualified Data.ByteString as Bytes
 import qualified Graphics.Vty as V
 import System.Environment (getArgs)
 #ifdef linux_HOST_OS
+import Control.Concurrent (newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (finally)
 import Control.Monad (unless)
 import System.Environment (getExecutablePath)
-import System.IO (hIsTerminalDevice, hPutStrLn, stderr, stdout)
+import System.IO (hClose, hFlush, hGetChar, hIsTerminalDevice, hPutStrLn, stderr, stdout)
+import System.Posix.IO (fdToHandle)
 import System.Posix.Process (executeFile)
-import System.Posix.Signals (Handler(Default), addSignal, blockSignals, emptySignalSet,
+import System.Posix.Signals (Handler(Catch, Default, Ignore), addSignal, blockSignals, emptySignalSet,
                             getSignalMask, inSignalSet, installHandler, sigHUP, unblockSignals)
 #endif
 import TUI.Mockup.Brick
@@ -24,7 +26,8 @@ main = do
         ["--fail-first-frame"] -> terminal { drawScreen = \_ _ -> error "fixture first draw failed" }
         ["--runtime-faults"] -> terminal { drawScreen = runtimeDraw, onInput = runtimeInput }
         _ -> terminal
-  let run = runTerminal probe (0 :: Int, Bytes.empty, ' ')
+  let initial = (0 :: Int, Bytes.empty, ' ')
+      run = runTerminal probe initial
 #ifdef linux_HOST_OS
       hup = addSignal sigHUP emptySignalSet
   case args of
@@ -44,6 +47,17 @@ main = do
           outputLive <- hIsTerminalDevice stdout
           hPutStrLn (if outputLive then stdout else stderr) "caller unmasked SIGHUP"
         _ -> fail "caller's SIGHUP disposition changed"
+    ["--late-output-hup"] -> run `finally` waitForOutputClose
+    ["--custom-output-hup"] -> do
+      arrived <- newEmptyMVar
+      _ <- installHandler sigHUP (Catch (putMVar arrived ())) Nothing
+      run `finally` (waitForOutputClose >> takeMVar arrived)
+    ["--scoped-output-hup"] -> runTerminalSession probe initial `finally` do
+      -- This caller continues after the session and chooses its own policy.
+      previous <- installHandler sigHUP Ignore Nothing
+      case previous of
+        Default -> waitForOutputClose
+        _ -> fail "session did not restore the default SIGHUP disposition"
     _ -> run
 #else
   run
@@ -61,3 +75,15 @@ main = do
     runtimeDraw size@(width, _) state@(_, _, key)
       | key == 'd' || (key == 'r' && width >= 80) = error "fixture redraw failed"
       | otherwise = draw size state
+
+#ifdef linux_HOST_OS
+-- Hold the process in caller cleanup until the supervisor has closed stdout.
+waitForOutputClose :: IO ()
+waitForOutputClose = do
+  ack <- fdToHandle 3
+  putStrLn "caller cleanup pending"
+  hFlush stdout
+  _ <- hGetChar ack
+  hClose ack
+  hPutStrLn stderr "caller cleanup finished"
+#endif

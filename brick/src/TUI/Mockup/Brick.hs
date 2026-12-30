@@ -1,6 +1,6 @@
 -- | Terminal plumbing shared by native, keyboard-driven mockups.
 module TUI.Mockup.Brick
-  ( Terminal(..), Input(..), decodeVtyKey, runTerminal, fits, tokyoNight, rgb ) where
+  ( Terminal(..), Input(..), decodeVtyKey, runTerminal, runTerminalSession, fits, tokyoNight, rgb ) where
 
 import Brick
 import Control.Exception (onException)
@@ -13,7 +13,7 @@ import Graphics.Vty.CrossPlatform (mkVty)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode(..), die, exitWith)
 import System.IO (hIsTerminalDevice, stdin, stdout)
-import TUI.Mockup.Brick.Lifetime (Lifecycle(..), withLifecycleEvents, shutdownTerminal, supportsSuspend, stopProcess, saveInputMode, guardVtyResume, guardVtyOutput)
+import TUI.Mockup.Brick.Lifetime (Lifecycle(..), Lifetime(..), withLifecycleEvents, shutdownTerminal, supportsSuspend, stopProcess, saveInputMode, guardVtyResume, guardVtyOutput)
 import TUI.Mockup.Binding (PhysicalKey(..))
 
 data Input = KeyPress V.Key | Paste ByteString
@@ -54,15 +54,25 @@ rgb = V.rgbColor
 
 -- | The executable must be linked with -threaded. Ctrl+C exits with status
 -- 130 after Brick restores the terminal. Normal quit returns to the caller.
+-- Let a physical disconnect exit the executable with 129. On Linux a still-live
+-- controlling PTY can send a second hangup during the caller's finalizers.
 runTerminal :: Terminal s -> s -> IO ()
-runTerminal terminal initial = do
+runTerminal = runWithLifetime Executable
+
+-- | For callers that catch a terminal exit and continue running. Restore their
+-- signal dispositions on every path; subsequent hangups belong to the caller.
+runTerminalSession :: Terminal s -> s -> IO ()
+runTerminalSession = runWithLifetime Session
+
+runWithLifetime :: Lifetime -> Terminal s -> s -> IO ()
+runWithLifetime lifetime terminal initial = do
   inputTTY <- hIsTerminalDevice stdin
   outputTTY <- hIsTerminalDevice stdout
   term <- lookupEnv "TERM"
   unless (inputTTY && outputTTY && term /= Just "dumb") $
     die "Open the interactive demo in a terminal with ANSI support."
   mono <- maybe False (not . null) <$> lookupEnv "NO_COLOR"
-  withLifecycleEvents $ \events -> do
+  withLifecycleEvents lifetime $ \events -> do
     let run current = do
           restoreMode <- saveInputMode
           let buildVty = guardVtyOutput <$> mkVty defaultConfig
