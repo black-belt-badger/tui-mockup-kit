@@ -662,6 +662,12 @@ live control injects the same errno into one real Vty resume callback, checks
 for its diagnostic, sends another key, and verifies tty restoration on quit.
 [Runner](brick/src/TUI/Mockup/Brick/Lifetime.hs) · [PTY regression](test/terminal-loss.rb) · [Live error control](brick/test/paste.sh)
 
+With kit `af96140`, both installed demos passed 100 foreground disconnects
+apiece at 132×20. Each child exited normally with 129 and left stderr empty.
+A second SEC/EDGAR syscall trace recorded the resume thread's `TCSETS` failure
+followed by `poll` reporting `POLLHUP|POLLERR`, then normal process exit.
+[SEC/EDGAR Find](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/b0326c3a96d09de4a42c6f754ea8079a5ce57a2c/docs/binding-manifest.md#physical-disconnect-of-the-installed-executable) · [Ollama local replay](https://github.com/black-belt-badger/ollama-brick-demo/blob/d803c9cd0dd2ea3c046ca4d19acce6c6800f3a8e/docs/binding-manifest.md#physical-disconnect-of-the-installed-executable)
+
 ## Suspending a foreground job and resuming it
 
 In the two original runners, Ctrl+Z arrived as modified input and was ignored.
