@@ -291,3 +291,22 @@ demo passed `bash ci/verify.sh`, `npm --prefix mockup test` and cross-demo
 playback with its pinned kit installation. Both regenerated their four
 artifacts byte for byte. `stack test` in the kit built the optional package
 and passed the emitter suite.
+
+## Comparing native Brick to a generated bundle
+
+Both demo scripts used the same private tmux socket, Stack executable lookup,
+TTY settings check, frame polling and SCXML session lifecycle. The npm export
+`@black-belt-badger/tui-mockup-kit/testing/brick` now provides `createBrickRunner`.
+Pass the checkout root, executable name and argument array. The default reference
+is `docs/generated/bindings.json`. The returned function takes a width, a height
+and a scenario callback. Each scenario gets a fresh terminal and reference session,
+and both are cleaned up when it returns or throws.
+
+Use `press(key)` to send one physical key to Brick and advance the reference.
+`referenceLines()` projects the current reference at the current terminal size.
+Use `waitFor(check, description)` to retry a local frame assertion until it passes.
+For terminal-only probes, `sendKey`, bracketed `paste` and `resize` leave the
+SCXML session untouched. `waitForExit(code, description)` also checks that the
+program restored the terminal settings. Each demo owns its viewport sizes, key
+sequences and evidence. Filing checks the accession, draft and document fields.
+Replay compares visible phrases and itemized costs and checks the ending reached.
