@@ -7,14 +7,14 @@ import qualified Graphics.Vty as V
 import System.Environment (getArgs)
 #ifdef linux_HOST_OS
 import Control.Concurrent (newEmptyMVar, putMVar, takeMVar)
-import Control.Exception (finally)
+import Control.Exception (bracket_, finally)
 import Control.Monad (unless)
 import System.Environment (getExecutablePath)
 import System.IO (Handle, hClose, hFlush, hGetChar, hIsTerminalDevice, hPutStrLn, stderr, stdout)
 import System.Posix.IO (fdToHandle)
 import System.Posix.Process (executeFile)
 import System.Posix.Signals (Handler(Catch, Default, Ignore), addSignal, blockSignals, emptySignalSet,
-                            getSignalMask, inSignalSet, installHandler, sigHUP, unblockSignals)
+                            getSignalMask, inSignalSet, installHandler, setSignalMask, sigHUP, unblockSignals)
 #endif
 import TUI.Mockup.Brick
 
@@ -47,13 +47,11 @@ main = do
           outputLive <- hIsTerminalDevice stdout
           hPutStrLn (if outputLive then stdout else stderr) "caller unmasked SIGHUP"
         _ -> fail "caller's SIGHUP disposition changed"
-    ["--inspect-hup"] -> observeCaller run
-    ["--inspect-scoped-hup"] -> observeCaller (runTerminalSession probe initial)
+    ["--inspect-hup"] -> observeCaller run (pure ())
+    ["--inspect-scoped-hup"] -> observeCaller (runTerminalSession probe initial) (pure ())
     ["--late-hup"] -> run `finally` waitForControllingClose
-    ["--custom-hup"] -> do
-      arrived <- newEmptyMVar
-      _ <- installHandler sigHUP (Catch (putMVar arrived ())) Nothing
-      run `finally` (waitForControllingClose >> takeMVar arrived)
+    ["--custom-hup"] -> observeCustomCaller run
+    ["--custom-scoped-hup"] -> observeCustomCaller (runTerminalSession probe initial)
     ["--scoped-hup"] -> runTerminalSession probe initial `finally` do
       -- This caller continues after the session and chooses its own policy.
       previous <- installHandler sigHUP Ignore Nothing
@@ -88,15 +86,30 @@ checkpoint control marker = do
   ack <- hGetChar control
   unless (ack == 'x') (fail ("missing acknowledgement for " ++ marker))
 
-observeCaller :: IO () -> IO ()
-observeCaller action = do
+observeCaller :: IO () -> IO () -> IO ()
+observeCaller action afterClose = do
   control <- fdToHandle 3
   checkpoint control "before takeover"
   action `finally` do
     checkpoint control "caller cleanup pending"
     checkpoint control "second master closed"
+    afterClose
     hClose control
     hPutStrLn stderr "caller cleanup finished"
+
+-- A caught bit in /proc cannot identify a Haskell callback. Require delivery
+-- to this closure after the caller has regained control of the signal.
+observeCustomCaller :: IO () -> IO ()
+observeCustomCaller action = do
+  arrived <- newEmptyMVar
+  let handler = Catch (hPutStrLn stderr "caller handled SIGHUP" >> putMVar arrived ())
+  _ <- installHandler sigHUP handler Nothing
+  observeCaller action $ do
+    original <- getSignalMask
+    if inSignalSet sigHUP original
+      then bracket_ (unblockSignals (addSignal sigHUP emptySignalSet)) (setSignalMask original)
+             (takeMVar arrived)
+      else takeMVar arrived
 
 waitForControllingClose :: IO ()
 waitForControllingClose = do

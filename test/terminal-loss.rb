@@ -134,12 +134,20 @@ def check_case(mode, brick, command, controller: nil, inherited: nil)
     exec(env, *command, extra_fds)
   end
 
+  custom = %i[custom blocked_custom].include?(inherited)
   if inherited
     read_frame(parent_control, 'before takeover')
     mask, disposition, pending = hup_state(pid)
-    blocked = inherited != :ignored
-    ignored = inherited != :blocked
-    unless mask.odd? == blocked && disposition == (ignored ? :ignore : :default) && !pending
+    if custom && mask[Signal.list.fetch('USR2') - 1].zero?
+      raise "#{label}: missing unrelated blocked SIGUSR2 at startup"
+    end
+    blocked = %i[blocked blocked_ignored blocked_custom].include?(inherited)
+    initial_handler = case inherited
+                      when :custom, :blocked_custom then :catch
+                      when :ignored, :blocked_ignored then :ignore
+                      else :default
+                      end
+    unless mask.odd? == blocked && disposition == initial_handler && !pending
       raise "#{label}: unexpected initial SIGHUP state #{[mask, disposition, pending]}"
     end
     parent_control.write('x')
@@ -199,21 +207,31 @@ def check_case(mode, brick, command, controller: nil, inherited: nil)
                read_frame(parent_control, 'caller cleanup pending')
                if inherited
                  cli_guard = late && command.last == '--inspect-hup'
-                 returned = (ignored || cli_guard) ? :ignore : :default
+                 returned = cli_guard && disposition == :default ? :ignore : disposition
                  assert_hup_state(pid, label, mask, returned, pending: false)
+               end
+               if custom && !File.binread(errors.path).empty?
+                 raise "#{label}: caller handler ran before the second close"
                end
                second_master.close
                parent_control.write('x')
                if inherited
                  read_frame(parent_control, 'second master closed')
-                 # A blocked default HUP arriving in scoped cleanup belongs
-                 # to the caller. A blocked ignored signal may also be queued.
+                 # The caller owns a late HUP. Linux may queue a blocked
+                 # ignored signal too, so leave that one bit unconstrained.
                  pending = if late && blocked
-                             true if returned == :default
-                           else
+                             true unless returned == :ignore
+                           elsif !(late && custom)
+                             # An unblocked caller callback can still be in flight.
                              false
                            end
                  assert_hup_state(pid, label, mask, returned, pending: pending)
+                 if custom && (!late || blocked) && !File.binread(errors.path).empty?
+                   raise "#{label}: unexpected caller delivery before unblocking or fresh HUP"
+                 end
+                 # An early kernel HUP belonged to Brick. Send a distinct HUP
+                 # to identify the restored callback. A late close supplies its own.
+                 Process.kill('HUP', pid) if custom && !late
                  parent_control.write('x')
                end
                129
@@ -266,7 +284,8 @@ def check_case(mode, brick, command, controller: nil, inherited: nil)
   if command.include?('--defer-hup') && display.closed?
     raise "missing caller cleanup or unexpected stderr: #{diagnostic}" unless diagnostic == "caller unmasked SIGHUP\n"
   elsif caller_gate
-    raise "unexpected caller stderr: #{diagnostic}" unless diagnostic == "caller cleanup finished\n"
+    expected_log = custom ? "caller handled SIGHUP\ncaller cleanup finished\n" : "caller cleanup finished\n"
+    raise "#{label}: unexpected caller stderr: #{diagnostic}" unless diagnostic == expected_log
   elsif mode == :live_input_eio
     raise "missing read EIO diagnostic: #{diagnostic}" unless diagnostic.include?('fixture read EIO')
   elsif mode == :live_output_eio
@@ -322,7 +341,7 @@ check_case(:lose_input_during_restore, brick, output_probe)
 
 if brick
   # Close the controlling master only once the runner has unwound to the caller.
-  %i[input output].product(%w[--late-hup --custom-hup --scoped-hup]).each do |controller, probe|
+  %i[input output].product(%w[--late-hup --scoped-hup]).each do |controller, probe|
     check_case(:late_controlling_hup, true, command + [probe], controller: controller)
   end
   check_case(:input_loss, true, command, controller: :output)
@@ -336,10 +355,17 @@ if brick
     blocked: %w[--default-signal=HUP --block-signal=HUP],
     ignored: %w[--default-signal=HUP --ignore-signal=HUP],
     blocked_ignored: %w[--ignore-signal=HUP --block-signal=HUP],
+    # A custom disposition must be installed inside the probe, after exec.
+    custom: %w[--default-signal=HUP --block-signal=USR2],
+    blocked_custom: %w[--default-signal=HUP --block-signal=HUP,USR2],
   }
   policies.each do |policy, options|
-    %i[input output].product(%i[early_controlling_hup late_controlling_hup],
-                             %w[--inspect-hup --inspect-scoped-hup]).each do |controller, mode, probe|
+    probes = if %i[custom blocked_custom].include?(policy)
+               %w[--custom-hup --custom-scoped-hup]
+             else
+               %w[--inspect-hup --inspect-scoped-hup]
+             end
+    %i[input output].product(%i[early_controlling_hup late_controlling_hup], probes).each do |controller, mode, probe|
       check_case(mode, true, ['env', *options, *command, probe], controller: controller, inherited: policy)
     end
   end

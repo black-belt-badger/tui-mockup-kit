@@ -764,6 +764,36 @@ with normal exit 129 within eight seconds. At verification the SEC/EDGAR
 and Ollama checkouts pinned kit `63dd7a9`.
 [Supervisor](test/terminal-loss.rb) · [Brick signal lifetime](brick/src/TUI/Mockup/Brick/Lifetime.hs)
 
+### Caller-installed Haskell SIGHUP handler
+
+With a Haskell `Catch` callback installed before takeover, both
+`runTerminalSession` and `runTerminal` restore that callback and the calling
+thread's original signal mask **before the caller's outer `finally` begins**.
+The kernel sends SIGHUP when the controlling PTY's master closes. Either
+stdin or stdout can be the controlling terminal in this test.
+
+| Which master closes first? | Who handles the kernel SIGHUP? | What the caller observes |
+|---|---|---|
+| Controlling PTY | Brick, before unwinding exit 129 | No pending HUP at entry to `finally`. A fresh HUP sent there reaches the original callback. |
+| Other PTY | Caller, when the controlling master closes in `finally` | With HUP unblocked, the callback runs. With HUP blocked, HUP is pending until the caller unblocks it, then the callback runs. |
+
+For a controlling-first close, Brick temporarily unblocks SIGHUP on a bound
+thread while it waits for its own handler to acknowledge delivery. It restores
+that thread's mask before reinstalling the previous handler. For a peer-first
+close, the PTY watcher initiates exit 129 and Brick reinstalls the custom
+handler while the controlling terminal is still live.
+
+Run `bash brick/test/paste.sh` on Linux. The probe installs its callback
+after exec. The supervisor compares the full kernel mask before takeover,
+on entry to caller cleanup and after the second close. SIGUSR2 is blocked
+throughout so that the comparison also covers an unrelated signal. A marker
+from the original callback verifies its identity and single delivery. The
+parent requires a normal exit of 129 within eight seconds. On Linux 6.12.122,
+all 16 combinations passed 20 repetitions each (320 normal exits).
+
+At verification, SEC/EDGAR `319dfdd` and Ollama `108da88` both pinned
+kit `ea7f8b9`. [PTY supervisor](test/terminal-loss.rb) · [Haskell caller](brick/test/PasteProbe.hs)
+
 ### Player read EIO on input-only disconnect
 
 On Linux 6.12 with Node 24, the player sometimes printed `read EIO` and exited
