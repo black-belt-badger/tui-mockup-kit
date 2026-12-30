@@ -30,6 +30,7 @@ let screenRequested = false;
 let pasting = false;
 let pending = Promise.resolve();
 let scheduled;
+let outputWatch;
 
 function takeTerminal() {
   stdin.setRawMode(true);
@@ -51,6 +52,7 @@ function close(code = 0, error) {
   if (closed) return;
   closed = true;
   clearImmediate(scheduled);
+  clearInterval(outputWatch);
   stdin.removeListener('keypress', onKey);
   stdout.removeListener('resize', resize);
   stdin.pause();
@@ -142,21 +144,23 @@ if (jobControl) {
 // A foreground hangup can deliver EOF before the queued SIGHUP callback.
 // stdin.isTTY describes startup. isatty(fd) checks the current device.
 stdin.once('end', () => close(isatty(stdin.fd) ? 0 : 129));
-function streamError(error) {
-  if (isatty(stdin.fd)) close(1, error);
-  else close(129);
-}
-stdin.once('error', async error => {
-  // Linux wakes slave readers before hangup has finished revoking the tty.
-  // Give an ambiguous read EIO up to 100 ms before reporting a live failure.
-  if (process.platform === 'linux' && error.code === 'EIO' && error.syscall === 'read') {
-    for (let attempt = 0; attempt < 10 && !closed && isatty(stdin.fd); attempt++) {
+async function streamError(error, fd, operation) {
+  // Linux can wake a reader or writer before the tty check observes hangup.
+  if (process.platform === 'linux' && error.code === 'EIO' && error.syscall === operation) {
+    for (let attempt = 0; attempt < 10 && !closed && isatty(fd); attempt++) {
       await delay(10);
     }
   }
-  streamError(error);
-});
-stdout.on('error', streamError);
+  if (isatty(fd)) close(1, error);
+  else close(129);
+}
+stdin.once('error', error => streamError(error, stdin.fd, 'read'));
+stdout.on('error', error => streamError(error, stdout.fd, 'write'));
+// An idle stdout stream emits no event when only its PTY master closes.
+if (process.platform === 'linux') {
+  outputWatch = setInterval(() => { if (!isatty(stdout.fd)) close(129); }, 250);
+  outputWatch.unref();
+}
 try {
   emitKeypressEvents(stdin, { escapeCodeTimeout: 75 });
   stdin.on('keypress', onKey);

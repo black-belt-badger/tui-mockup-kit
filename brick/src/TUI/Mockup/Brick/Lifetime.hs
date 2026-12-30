@@ -1,5 +1,5 @@
 {-# LANGUAGE CPP #-}
-module TUI.Mockup.Brick.Lifetime (Lifecycle(..), withLifecycleEvents, stopProcess, supportsSuspend, saveInputMode, guardVtyResume, shutdownTerminal) where
+module TUI.Mockup.Brick.Lifetime (Lifecycle(..), withLifecycleEvents, stopProcess, supportsSuspend, saveInputMode, guardVtyResume, guardVtyOutput, shutdownTerminal) where
 
 import Brick.BChan (BChan)
 import qualified Graphics.Vty as V
@@ -10,30 +10,28 @@ import Brick.BChan (newBChan, writeBChan)
 import Control.Concurrent (forkIO, killThread, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket, finally)
 import Control.Monad (when)
-import Foreign.C.Error (throwErrnoIfMinus1Retry)
+import Foreign.C.Error (Errno(..), eIO, throwErrnoIfMinus1Retry)
 import Foreign.C.Types (CInt(..))
-import System.Posix.IO (closeFd, createPipe, fdWrite, stdInput)
+import System.Posix.IO (closeFd, createPipe, fdWrite, stdInput, stdOutput)
 import System.Posix.Process (getProcessGroupID)
 import System.Posix.Terminal (getTerminalProcessGroupID, getTerminalAttributes, setTerminalAttributes, TerminalState(Immediately))
 import System.Posix.Types (Fd(..))
 import System.IO (hIsTerminalDevice, stdin, stdout)
-import System.IO.Error (catchIOError)
+import System.IO.Error (catchIOError, ioeGetLocation)
+import GHC.IO.Exception (ioe_errno)
 import System.Posix.Signals (Handler(Catch), installHandler, raiseSignal, sigHUP, sigSTOP, sigTERM, sigTSTP)
 
 #ifdef linux_HOST_OS
 import Control.Concurrent (readMVar)
 import Control.Exception (mask_)
 import Control.Monad (join, void)
-import Foreign.C.Error (Errno(..), eIO)
-import GHC.IO.Exception (ioe_errno)
-import System.IO.Error (ioeGetLocation)
 import System.Posix.Signals.Exts (continueProcess, windowChange)
-
-foreign import ccall unsafe "mockup_input_hung_up" inputHungUp :: IO CInt
 #endif
 
-foreign import ccall unsafe "mockup_input_sends_sighup" inputSendsHup :: IO CInt
-foreign import ccall safe "mockup_wait_input_hangup" waitInputHangup :: Fd -> CInt -> IO CInt
+foreign import ccall unsafe "mockup_tty_hung_up" ttyHungUp :: Fd -> IO CInt
+
+foreign import ccall unsafe "mockup_tty_sends_sighup" ttySendsHup :: Fd -> IO CInt
+foreign import ccall safe "mockup_wait_tty_hangup" waitTtyHangup :: Fd -> CInt -> CInt -> IO CInt
 #endif
 
 data Lifecycle = Exit ExitCode | Suspend
@@ -78,19 +76,35 @@ guardVtyResume = mapM_ guard [continueProcess, windowChange]
       action <- newEmptyMVar
       previous <- installHandler signal (Catch (join (readMVar action))) Nothing
       case previous of
-        Catch poke -> putMVar action (poke `catchIOError` resumeError)
+        Catch poke -> putMVar action (guardHangup stdInput "setTerminalAttributes" poke)
         _ -> do
           -- A backend with a different disposition retains its own behavior.
           void (installHandler signal previous Nothing)
           putMVar action (raiseSignal signal)
-    resumeError err
-      | ioeGetLocation err == "setTerminalAttributes"
-      , Just eIO == (Errno <$> ioe_errno err) = do
-          lost <- inputHungUp
-          when (lost == 0) (ioError err)
-      | otherwise = ioError err
 #else
 guardVtyResume = pure ()
+#endif
+
+-- Let the watcher deliver Exit 129 even if a redraw beats it to the dead
+-- display. Wrap shutdown too: Brick calls it while unwinding other errors.
+guardVtyOutput :: V.Vty -> V.Vty
+#ifndef mingw32_HOST_OS
+guardVtyOutput vty = vty
+  { V.update = writing . V.update vty
+  , V.refresh = writing (V.refresh vty)
+  , V.shutdown = writing (V.shutdown vty)
+  }
+  where writing = guardHangup stdOutput "fdWriteBuf"
+
+guardHangup :: Fd -> String -> IO () -> IO ()
+guardHangup fd location action = action `catchIOError` \err ->
+  if ioeGetLocation err == location && Just eIO == (Errno <$> ioe_errno err)
+  then do
+    lost <- ttyHungUp fd
+    when (lost == 0) (ioError err)
+  else ioError err
+#else
+guardVtyOutput = id
 #endif
 
 -- Deliver lifecycle events through Brick's event loop. Vty remains the sole
@@ -101,14 +115,15 @@ withLifecycleEvents action = action Nothing
 #else
 withLifecycleEvents action = do
   channel <- newBChan 8
-  kernelSendsHup <- inputSendsHup
+  inputHup <- ttySendsHup stdInput
+  outputHup <- ttySendsHup stdOutput
   let notify = writeBChan channel
       handler signal code run = bracket
         (installHandler signal (Catch (notify code)) Nothing)
         (\previous -> installHandler signal previous Nothing)
         (const run)
       watch cancel = do
-        lost <- throwErrnoIfMinus1Retry "poll(stdin)" (waitInputHangup cancel kernelSendsHup)
+        lost <- throwErrnoIfMinus1Retry "poll(terminal)" (waitTtyHangup cancel inputHup outputHup)
         when (lost /= 0) (notify (Exit (ExitFailure 129)))
   handler sigHUP (Exit (ExitFailure 129)) $ handler sigTERM (Exit (ExitFailure 143)) $ handler sigTSTP Suspend $
     bracket createPipe (\(r, w) -> closeFd r `finally` closeFd w) $ \(r, w) -> do
@@ -134,7 +149,7 @@ shutdownTerminal status vty
       outputLive <- hIsTerminalDevice stdout
       case (inputLive, outputLive) of
         (False, True) -> V.releaseDisplay out `finally` V.releaseTerminal out
-        (_, False) -> pure ()
-        (True, True) -> ioError err
+        (False, False) -> pure ()
+        (True, _) -> ioError err
     out = V.outputIface vty
 #endif

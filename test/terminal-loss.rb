@@ -26,25 +26,31 @@ end
 def check_case(mode, brick, command)
   input, slave = PTY.open
   read_error = %i[early_input_eio live_input_eio].include?(mode)
-  if read_error
+  write_probe = %i[output_redraw live_output_eio].include?(mode)
+  if read_error || write_probe
     ack_read, ack_write = IO.pipe
     ack_read.nonblock = false
   end
-  separate_display = read_error || %i[input_loss deferred_hup].include?(mode)
+  separate_display = read_error || write_probe || %i[input_loss deferred_hup output_loss foreground_output_loss].include?(mode)
   display, screen = separate_display ? PTY.open : [input, slave]
   slave.winsize = screen.winsize = [24, 100]
+  if write_probe || %i[output_loss foreground_output_loss].include?(mode)
+    raise 'stty failed' unless system('stty', '-echo', in: slave)
+  end
   original = attributes(slave)
-  controlling = %i[foreground_loss deferred_hup].include?(mode)
+  controlling = %i[foreground_loss deferred_hup foreground_output_loss].include?(mode)
   errors = Tempfile.create('terminal-loss-stderr')
   pid = fork do
     Process.setsid
     # Acquire a controlling terminal only for the kernel SIGHUP case.
-    File.open(slave.path, 'r+') if controlling
+    File.open(mode == :foreground_output_loss ? screen.path : slave.path, 'r+') if controlling
     STDIN.reopen(slave)
     STDOUT.reopen(screen)
     STDERR.reopen(errors)
-    extra_fds = read_error ? { 3 => ack_read } : {}
-    exec({ 'TERM' => 'xterm-256color' }, *command, extra_fds)
+    extra_fds = ack_read ? { 3 => ack_read } : {}
+    env = { 'TERM' => 'xterm-256color' }
+    env['MOCKUP_TEST_OUTPUT_WRITE'] = '1' if write_probe && brick
+    exec(env, *command, extra_fds)
   end
 
   first = read_frame(display, brick ? '0 paste(s)' : 'Ready for input')
@@ -53,6 +59,8 @@ def check_case(mode, brick, command)
   # Ctrl+D in raw mode is a byte. A subsequent key must still reach the app.
   input.write("\x04a")
   read_frame(display, brick ? 'key=a' : 'Input accepted')
+  group = IO.popen(['ps', '-o', 'tpgid=', '-p', pid.to_s], &:read).to_i
+  raise "unexpected foreground group #{group}" unless group == (controlling ? pid : -1)
   bytes = ''.b
   expected = case mode
              when :hup, :term
@@ -75,10 +83,17 @@ def check_case(mode, brick, command)
                input.close if mode == :early_input_eio
                ack_write.write('x')
                mode == :early_input_eio ? 129 : 1
+             when :output_loss, :foreground_output_loss
+               display.close
+               129
+             when :output_redraw, :live_output_eio
+               ack_write.write(mode == :live_output_eio ? 'e' : 'w')
+               input.write('b')
+               bytes = read_frame(display, 'output write pending')
+               display.close if mode == :output_redraw
+               ack_write.write('x')
+               mode == :output_redraw ? 129 : 1
              when :foreground_loss, :deferred_hup, :no_signal_loss, :input_loss
-               group = IO.popen(['ps', '-o', 'tpgid=', '-p', pid.to_s], &:read).to_i
-               wanted = controlling ? pid : -1
-               raise "unexpected foreground group #{group}" unless group == wanted
                input.close
                129
              end
@@ -105,6 +120,9 @@ def check_case(mode, brick, command)
   end
   if mode == :live_input_eio
     raise "missing read EIO diagnostic: #{diagnostic}" unless diagnostic.include?('fixture read EIO')
+  elsif mode == :live_output_eio
+    marker = brick ? 'fdWriteBuf' : 'fixture write EIO'
+    raise "missing write error: #{diagnostic}" unless diagnostic.include?(marker)
   else
     raise "unexpected stderr for #{mode}: #{diagnostic}" unless diagnostic.empty?
   end
@@ -128,7 +146,7 @@ end
 kit = File.expand_path('..', __dir__)
 brick = !ARGV.empty?
 command = brick ? ARGV : ['node', "#{kit}/player/terminal.mjs", "#{kit}/test/runtime/bindings.json"]
-%i[hup term eof input_loss no_signal_loss foreground_loss].each do |mode|
+%i[hup term eof input_loss no_signal_loss foreground_loss output_loss foreground_output_loss].each do |mode|
   check_case(mode, brick, command)
 end
 
@@ -140,3 +158,6 @@ unless brick
   probe = ['node', '--import', "#{kit}/test/runtime/input-read-error.mjs", *command.drop(1)]
   %i[early_input_eio live_input_eio].each { |mode| check_case(mode, false, probe) }
 end
+
+output_probe = brick ? command : ['node', '--import', "#{kit}/test/runtime/output-write-error.mjs", *command.drop(1)]
+%i[output_redraw live_output_eio].each { |mode| check_case(mode, brick, output_probe) }

@@ -571,6 +571,7 @@ runs. These are the observed outcomes on Linux after a first frame and a key.
 | SIGTERM with a live tty | Exits 143 | Exits 143 | Same four checks |
 | Zero-byte read on a live tty | stdin ends, exits 0 | Vty emits no EOF event. A subsequent key works and ordinary quit exits 0 | The tty remains available for restoration on exit |
 | Only the input PTY master closes, no signal | Exits 129 | Exits 129 | The surviving output receives the screen, cursor and paste resets. The vanished input cannot be restored |
+| Only the output PTY master closes | Exits 129 | Exits 129 | The surviving input regains its exact original termios. The disconnected display cannot receive resets |
 | Shared input/output master closes | Exits 129 | Exits 129 | An independent parent can verify the exit. There is no surviving display or termios snapshot |
 
 Ctrl+D during raw input is a byte. To exercise a genuine zero-byte read while
@@ -581,7 +582,7 @@ wait status directly and bounds the wait.
 
 The player handles signals and stream end in its existing close path. A fresh
 `isatty` check distinguishes an attached EOF from a disconnected input descriptor.
-The POSIX Brick runner sends signals and input hangup into Brick's event channel.
+The POSIX Brick runner sends signals and terminal hangups into Brick's event channel.
 A blocking `poll` watches hangup without reading keys, and a pipe wakes it on
 ordinary exit. Vty 6.4 shuts down input before releasing output. If restoring a
 disconnected input fails, the runner releases a surviving display separately.
@@ -604,6 +605,43 @@ Both launchers and both native executables passed the attached signal checks.
 The six filing scenarios and nine replay route/ending combinations passed
 against the generated reference at three sizes in color and monochrome.
 [SEC/EDGAR verification](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/e159b31d905420353918bfbbb77fc601f6e4cb19/docs/binding-manifest.md#losing-the-terminal) · [Ollama verification](https://github.com/black-belt-badger/ollama-brick-demo/blob/8daa5191540e6b252004633e8ade64011a990f00/docs/binding-manifest.md#losing-the-terminal)
+
+### Output-only disconnect after takeover
+
+A Linux supervisor put stdin and stdout on separate PTYs and captured stderr
+in a file. It closed only the output master after observing a rendered key.
+With kit `e8dac97`, both runners sat idle for the two-second observation
+window with stdin still in raw mode. When a redraw followed disconnect,
+`strace` showed Node’s terminal write and Vty’s `fdWriteBuf` fail with
+`EIO`. Both processes restored stdin on exit, printed the write error and
+exited 1. Node classified the output error using stdin’s tty status. Brick’s
+watcher polled stdin and its cancellation pipe, so it missed stdout hangup.
+
+On Linux the player now checks stdout every 250 ms, without writing a frame.
+Its stdout error listener checks the output descriptor and gives a write
+`EIO` the same short confirmation window used for reads. The POSIX Brick
+watcher includes stdout in its blocking poll. On Linux it lets the kernel
+SIGHUP initiate exit when the lost endpoint owns the controlling PTY.
+Vty can reach a failed redraw or display release before the watcher’s event
+is handled. The runner accepts `fdWriteBuf` / `EIO` from these Vty operations
+only when stdout reports `POLLHUP`. The normal input cleanup still runs.
+
+Run `bash test/player-runtime.sh` with the player's dependencies installed
+and `bash brick/test/paste.sh`. Both suites exercise idle output loss with
+and without a controlling terminal. A pipe also lets the supervisor pause a
+redraw at the write boundary, close the real output master, then release the
+writer. The live control injects a single write error at the same boundary
+while leaving the display connected. Each case checks the raw parent wait
+status and compares `stty -g` before takeover and after exit, starting with
+echo disabled. Disconnect expects a normal 129 and empty stderr. The live
+control expects exit 1, the original diagnostic, and display resets.
+[Split-PTY supervisor](test/terminal-loss.rb) · [Player](player/terminal.mjs) · [Brick lifetime](brick/src/TUI/Mockup/Brick/Lifetime.hs)
+
+On Linux 6.12, each runner passed 25 repetitions of each of the three
+disconnect cases and 25 attached-display controls. All 150 disconnects gave
+the parent raw wait status 33024, empty stderr and restored input termios.
+SEC/EDGAR `c783c2b` and Ollama `8160273` used the preceding kit revision
+`e8dac97` when these shared probes ran.
 
 ### Player read EIO on input-only disconnect
 

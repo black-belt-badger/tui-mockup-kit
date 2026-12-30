@@ -7,7 +7,7 @@ terminal_test_init
 stack build tui-mockup-kit-brick
 link_options=()
 if [[ $(uname -s) == Linux ]]; then
-  link_options=(brick/test/fail-tcsetattr.c -optl-Wl,--wrap=tcsetattr)
+  link_options=(brick/test/fail-tcsetattr.c brick/test/output-write.c -optl-Wl,--wrap=tcsetattr -optl-Wl,--wrap=write)
 fi
 stack exec -- ghc -threaded -outputdir "$terminal_test_dir" -o "$terminal_test_dir/probe" \
   -package tui-mockup-kit-brick -package bytestring -package brick -package vty "${link_options[@]}" brick/test/PasteProbe.hs

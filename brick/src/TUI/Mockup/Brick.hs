@@ -8,10 +8,12 @@ import Control.Monad (unless, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString (ByteString)
 import qualified Graphics.Vty as V
+import Graphics.Vty.Config (defaultConfig)
+import Graphics.Vty.CrossPlatform (mkVty)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode(..), die, exitWith)
 import System.IO (hIsTerminalDevice, stdin, stdout)
-import TUI.Mockup.Brick.Lifetime (Lifecycle(..), withLifecycleEvents, shutdownTerminal, supportsSuspend, stopProcess, saveInputMode, guardVtyResume)
+import TUI.Mockup.Brick.Lifetime (Lifecycle(..), withLifecycleEvents, shutdownTerminal, supportsSuspend, stopProcess, saveInputMode, guardVtyResume, guardVtyOutput)
 import TUI.Mockup.Binding (PhysicalKey(..))
 
 data Input = KeyPress V.Key | Paste ByteString
@@ -63,7 +65,9 @@ runTerminal terminal initial = do
   withLifecycleEvents $ \events -> do
     let run current = do
           restoreMode <- saveInputMode
-          (final, vty) <- customMainWithDefaultVty events (app mono) (Screen current (0,0) (Exit ExitSuccess))
+          let buildVty = guardVtyOutput <$> mkVty defaultConfig
+          initialVty <- buildVty
+          (final, vty) <- customMainWithVty initialVty buildVty events (app mono) (Screen current (0,0) (Exit ExitSuccess))
           case outcome final of
             Suspend -> do
               V.shutdown vty

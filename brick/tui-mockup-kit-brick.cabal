@@ -9,7 +9,7 @@ author: Marek Dudek
 maintainer: Marek Dudek
 category: User Interfaces
 build-type: Simple
-extra-source-files: test/PasteProbe.hs, test/paste.sh, test/fail-tcsetattr.c
+extra-source-files: test/PasteProbe.hs, test/paste.sh, test/fail-tcsetattr.c, test/output-write.c
 
 library
   exposed-modules: TUI.Mockup.Brick
@@ -24,6 +24,7 @@ library
     , bytestring >= 0.12 && < 0.13
     , tui-mockup-kit >= 0.1.3 && < 0.2
     , vty >= 6.4 && < 6.5
+    , vty-crossplatform >= 0.4 && < 0.5
   default-language: Haskell2010
   ghc-options: -Wall -Wcompat
 
