@@ -517,3 +517,8 @@ These checks use private tmux panes with a connected tty. Failures inside a
 platform backend before it returns a Vty handle are backend-specific.
 Each demo owns its native launch option, initial selection or route, fixture
 labels and first-frame assertions.
+
+Both demos verified kit revision `bd2e66e9aafc9ada47c3aaccacbdcaab84e0d20a`.
+Local CI regenerated all four artifacts byte for byte. The generated-player
+terminal tests and the six native filing scenarios and nine replay route/ending
+combinations passed in color and monochrome. [Filing startup](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/25c952f362a7bfe712dc383e2d9eb44fd7416134/docs/binding-manifest.md#starting-the-filing-browser) · [Replay startup](https://github.com/black-belt-badger/ollama-brick-demo/blob/c6644edc0ae547bae157f50d6c597ed524f5cad6/docs/binding-manifest.md#starting-the-offline-replay)
