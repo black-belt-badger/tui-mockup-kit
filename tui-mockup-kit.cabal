@@ -1,6 +1,6 @@
 cabal-version: 2.4
 name: tui-mockup-kit
-version: 0.1.0.0
+version: 0.1.1.0
 synopsis: Binding manifests for playable terminal UI mockups
 description: A typed vocabulary for connecting SCXML interaction and TUI Studio views.
 license: MIT
@@ -12,8 +12,16 @@ build-type: Simple
 extra-source-files: README.md, package.json, player/*.mjs, test/*.mjs, stack.yaml, stack.yaml.lock
 
 library
-  exposed-modules: TUI.Mockup.Manifest
+  exposed-modules: TUI.Mockup.Manifest, TUI.Mockup.SCXML, TUI.Mockup.Studio
   hs-source-dirs: src
   build-depends: base >= 4.20 && < 4.21
+  default-language: Haskell2010
+  ghc-options: -Wall
+
+test-suite emitters
+  type: exitcode-stdio-1.0
+  main-is: Emitters.hs
+  hs-source-dirs: test
+  build-depends: base, tui-mockup-kit
   default-language: Haskell2010
   ghc-options: -Wall

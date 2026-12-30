@@ -33,3 +33,29 @@ The root object carries `version: 1`, sibling filenames `board` and `chart`, and
 | `input` | Fill the unique input node with a chart string. |
 
 Use `--check` from either demo to validate the bundle before playback. The runner checks state and event coverage, key uniqueness, viewport ordering and slot references against a disposable session. The consumer's acceptance traces check that the resulting interaction matches its design.
+
+## Generating Studio and SCXML
+
+Version 0.1.1.0 adds two Haskell modules used by both demo generators.
+
+| Module | Shared decisions | Decisions supplied by the demo |
+| --- | --- | --- |
+| `TUI.Mockup.Studio` | Single-line quoted scalars, text and foreground markup, ordered bar fields, board headers, viewport and frame headers | Title, theme, color roles, dimensions, pane contents, ordering, compact and wide layouts |
+| `TUI.Mockup.SCXML` | Document wrapper, state opening and final state, data and assignment elements, ordered transition attributes and XML escaping | Initial state, hierarchy, events, guards, internal transition scope, ordered effects and target states |
+
+Pass raw ECMAScript expressions to the SCXML helpers. The serializer escapes XML attribute values once. For example, EDGAR supplies `query.length < 20`, and the chart contains `query.length &lt; 20`. Application compilers still construct expressions from their trusted fixture vocabulary. Studio accepts authored field names and scalar fragments. Use `quote` for single-line display strings with punctuation.
+
+### Comparison at extraction
+
+The baseline is [SEC/EDGAR cca93f2](https://github.com/black-belt-badger/sec-edgar-brick-demo/tree/cca93f28f2846fe77a086d71309076e8b71bd6aa/design) and [Ollama 7a4f40d](https://github.com/black-belt-badger/ollama-brick-demo/tree/7a4f40d216b3c360b3c32873548b9b3dbbb31e6b/design). Two Studio definitions had identical bodies for scalar quoting and text nodes. The board and chart writers also emitted the same syntax using different string concatenations.
+
+| Physical lines | Before | After |
+| --- | ---: | ---: |
+| EDGAR Studio / Interaction | 156 / 132 | 149 / 123 |
+| Ollama Studio / Interaction | 177 / 85 | 170 / 80 |
+| Shared Studio / SCXML | 0 / 0 | 40 / 49 |
+| Total | 550 | 611 |
+
+Count with `wc -l` on those six source files, including comments, signatures, blank lines and the existing manual functions in Interaction. Generated files, tests, playback and manifest code are outside the count. The demos shed 28 local lines. Shared syntax and escaping now have one implementation and six focused regression cases.
+
+EDGAR still assembles its list and comparison panes, resolves first matches and restores selection through shallow history. Ollama still chooses when cloud review is required, appends the final fragment and calculates ending progress. Each demo's build regenerates the same four reviewed artifacts.
