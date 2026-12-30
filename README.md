@@ -194,6 +194,20 @@ The default bundle follows the demo's files. A manifest at `docs/mockups/binding
 
 The demo owns its dependency pins, reviewed bundles and guides, and `mockup/terminal-test.sh` with its task-specific keys, assertions and terminal sizes. On kit upgrades, copy the installed `cli/play` to the demo root and preserve its executable bit. The kit's `test/launcher.sh DEMO_ROOT` checks the copy byte-for-byte and exercises help, flag errors and missing setup in a clean fixture. The Haskell artifact build uses a separate entry point.
 
+## How the launcher serves guide.md
+
+`./play --help` (or `-h`) prints two usage lines, a blank line and the contents of `guide.md` from the directory of the selected manifest. The shell copies that Markdown verbatim to standard output. It handles help before checking installed packages or starting Node, so it works in a fresh checkout, through a pipe or outside a TTY. Bundle validation is a separate invocation of `--check`. A missing or unreadable sibling guide makes help exit unsuccessfully. [Launcher](cli/play) · [Cold-checkout launcher tests](test/launcher.sh)
+
+| Command from the demo root | SEC/EDGAR guide | Ollama guide |
+| --- | --- | --- |
+| `./play --help` | `docs/mockups/guide.md` | `docs/generated/guide.md` |
+| `./play --generated --help` | `docs/generated/guide.md` | `docs/generated/guide.md` |
+| `./play --manifest FILE --help` | `guide.md` beside FILE | `guide.md` beside FILE |
+
+The default follows the presence of `docs/mockups/bindings.json`. An explicit relative FILE resolves from the caller’s working directory. Help reads the sibling file directly, so the manifest needs no guide field or list of screens to document.
+
+SEC/EDGAR organizes help around two input modes and a fixture lookup that lets the reader verify an accession. Ollama groups its route/page states into five sets of controls and explains how to interpret a partial reply. Each demo generates its guide from local bindings, fixtures and authored prose. The kit owns the CLI usage header, bundle selection and the Markdown helpers for ordered hints, code spans and tables. Local rebinding checks follow a key change through guide text and playback. The launcher test checks which file reaches the reader. [Formatting helpers](src/TUI/Mockup/Guide.hs) · [Filing guide](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/c2f2e44ae2654c49ddc3a082caf3c72511761aa0/docs/generated/guide.md) · [Replay guide](https://github.com/black-belt-badger/ollama-brick-demo/blob/2b400932098a202ace7781ca58b36bc168e1882c/docs/generated/guide.md)
+
 ## Writing a terminal scenario
 
 From the demo root, source the installed kit's `test/tmux.sh` in Bash and call `terminal_test_init`. It creates a private tmux socket and installs an exit trap to remove the server and temporary files. Call `start_player SESSION WIDTH HEIGHT [PLAYER_ARG ...]` to run `./play` in a new session. Later operations target the most recently started session.
