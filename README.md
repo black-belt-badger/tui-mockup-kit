@@ -371,3 +371,23 @@ nonmatching binding, and an unbound key. Both demos pin kit revision
 scenarios and all nine route/ending combinations matched the generated player at
 three sizes in color and monochrome. The four artifacts in each demo regenerated
 byte for byte. [Filing reducer](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/b9d99d896bee5fc0e1c4d8625433373feee4c373/app/Browser.hs) · [Replay reducer](https://github.com/black-belt-badger/ollama-brick-demo/blob/b944ea044b99bdc653dbd0dd13dec4530c5183ce/app/Replay.hs)
+
+## From Vty input to a physical key
+
+The optional Brick package exposes `decodeVtyKey :: V.Key -> Maybe PhysicalKey`
+for adapters receiving an unmodified `KeyPress`. Both demos use the existing
+binding vocabulary before looking up a typed action.
+
+| Vty input | Decoder result | Filing | Replay |
+| --- | --- | --- | --- |
+| `KChar c` except Tab | `Literal c`, preserving case | Browse shortcut or Find character, subject to the local input filter | Candidate `Letter c` for the active page |
+| `KChar '\t'` | `Named "Tab"` | Unbound in Browse and Find | Route switch in Draft |
+| Enter and Escape | `Named "Enter"`, `Named "Esc"` | Find submission, cancellation or Browse quit according to mode | Page-specific approval, ending, back or reset |
+| Up, Down, Home, End and Backspace | Corresponding named key | Row navigation or field erasure where enabled | Ignored |
+| Other special keys, including BackTab | `Nothing` | Ignored | Ignored |
+
+The runner handles resize and Ctrl+C before key dispatch, suppresses ordinary
+input below the minimum size, ignores other modified keys, and delivers paste
+as a separate input. `FormText` exists only in binding tables. Filing applies
+its own paste filter and replay ignores paste. Callers with a different key
+vocabulary can still use the raw Vty key from `KeyPress`.

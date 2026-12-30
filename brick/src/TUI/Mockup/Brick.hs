@@ -1,6 +1,6 @@
 -- | Terminal plumbing shared by native, keyboard-driven mockups.
 module TUI.Mockup.Brick
-  ( Terminal(..), Input(..), runTerminal, fits, tokyoNight, rgb ) where
+  ( Terminal(..), Input(..), decodeVtyKey, runTerminal, fits, tokyoNight, rgb ) where
 
 import Brick
 import Control.Monad (when)
@@ -9,8 +9,23 @@ import Data.ByteString (ByteString)
 import qualified Graphics.Vty as V
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode(..), exitWith)
+import TUI.Mockup.Binding (PhysicalKey(..))
 
 data Input = KeyPress V.Key | Paste ByteString
+
+-- | Decode an unmodified Vty key using the spelling of the generated bindings.
+-- FormText is a binding pattern. A terminal delivers individual characters.
+decodeVtyKey :: V.Key -> Maybe PhysicalKey
+decodeVtyKey (V.KChar '\t') = Just (Named "Tab")
+decodeVtyKey (V.KChar c)    = Just (Literal c)
+decodeVtyKey V.KEnter       = Just (Named "Enter")
+decodeVtyKey V.KEsc         = Just (Named "Esc")
+decodeVtyKey V.KBS          = Just (Named "Backspace")
+decodeVtyKey V.KUp          = Just (Named "Up")
+decodeVtyKey V.KDown        = Just (Named "Down")
+decodeVtyKey V.KHome        = Just (Named "Home")
+decodeVtyKey V.KEnd         = Just (Named "End")
+decodeVtyKey _              = Nothing
 
 data Terminal s = Terminal
   { minimumSize :: (Int, Int)
