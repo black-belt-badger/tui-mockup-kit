@@ -1022,6 +1022,30 @@ and the supervisor rejected the changed mask. At verification the SEC/EDGAR
 and Ollama demos both pinned `d833140`.
 [Checkpoint fixture](brick/test/PasteProbe.hs) · [Supervisor](test/terminal-loss.rb)
 
+### When the caller already blocks SIGINT
+
+The Linux Brick regression in `bash brick/test/paste.sh` starts the process
+with SIGINT and SIGUSR2 blocked. It runs each close order with stdin or stdout
+as the controlling PTY, through both `runTerminal` and `runTerminalSession`.
+The caller installs a native one-shot SIGHUP handler. The two columns below
+give the complete signal mask recorded on the caller thread.
+
+| Checkpoint | SIGHUP initially unblocked | SIGHUP initially blocked |
+| --- | ---: | ---: |
+| Before Brick takes over | `0x802` | `0x803` |
+| Caller cleanup after the first PTY closes | `0x802` | `0x803` |
+| Second PTY closed | `0x802` | `0x803` |
+| Caller enables SIGHUP delivery | `0x802` | `0x802` |
+| Callback completed | `0x802` | `0x803` |
+
+The caller temporarily unblocks SIGHUP to receive the callback, then restores
+its original mask. SIGINT and SIGUSR2 stayed blocked at all five checkpoints.
+On Linux 6.12.122 with GHC 9.10.3, all 16 cases passed 20 consecutive rounds.
+The parent observed 320 normal exits with status 129. In a separate negative
+control, unblocking SIGINT during the delivery window changed `0x802` to
+`0x800` and failed the assertion at that checkpoint.
+[Checkpoint fixture](brick/test/PasteProbe.hs) · [Supervisor](test/terminal-loss.rb)
+
 ### Player read EIO on input-only disconnect
 
 On Linux 6.12 with Node 24, the player sometimes printed `read EIO` and exited
