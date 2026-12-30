@@ -882,6 +882,35 @@ one payload on record. At verification SEC/EDGAR `2fd61f2` and Ollama
 `0974e58` pinned kit `21e8613`.
 [Haskell caller](brick/test/PasteProbe.hs) · [PTY assertions](test/terminal-loss.rb)
 
+### Non-empty mask passed to installHandler
+
+On Linux 6.12.122 with GHC 9.10.3 and `unix-2.8.7.0`, a caller requested
+`{SIGUSR1, SIGTERM}` in the third argument to `installHandler sigHUP (Catch ...)`.
+Immediately after that call, before Brick started, the native SIGHUP action
+had an **empty** `sa_mask`. This version of `installHandler` ignores the
+`Maybe SignalSet` argument and passes a null mask pointer to the RTS.
+[Versioned unix implementation](https://hackage-content.haskell.org/package/unix-2.8.7.0/src/System/Posix/Signals.hsc)
+
+The scoped runner restored the callback and the effective action mask by
+the time the caller's outer `finally` began. A read-only `sigaction` probe
+compared every signal in `sa_mask` against the pre-takeover snapshot both
+on entry to caller cleanup and after callback delivery. Four scoped syscall
+traces confirmed the empty mask at each point. The supervisor independently
+checked the caller thread's blocked-signal mask, including an unrelated
+blocked SIGUSR2. The result applies to handlers installed through the pinned
+Haskell API.
+
+| First master closed | Delivery to the restored caller |
+|---|---|
+| Controlling PTY | Brick consumed the kernel HUP. A fresh supervisor-sent HUP invoked the original callback. |
+| Other PTY | Closing the controlling master during caller cleanup delivered the kernel HUP to the callback. With HUP blocked, delivery waited for the caller to unblock it. |
+
+Run `bash brick/test/paste.sh` on Linux. The parent observed 320 normal exits
+with status 129, with 20 repetitions per runner, controlling endpoint, close
+order and initial HUP mask (blocked or unblocked).
+At verification SEC/EDGAR `a6b8663` and Ollama `bde4535` pinned kit `0dd0689`.
+[Mask probe](brick/test/hup-action-mask.c) · [Caller fixture](brick/test/PasteProbe.hs) · [PTY assertions](test/terminal-loss.rb)
+
 ### Player read EIO on input-only disconnect
 
 On Linux 6.12 with Node 24, the player sometimes printed `read EIO` and exited

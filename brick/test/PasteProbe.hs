@@ -1,4 +1,4 @@
-{-# LANGUAGE CPP #-}
+{-# LANGUAGE CApiFFI, CPP #-}
 module Main (main) where
 
 import Brick (attrMap, str)
@@ -6,17 +6,20 @@ import qualified Data.ByteString as Bytes
 import qualified Graphics.Vty as V
 import System.Environment (getArgs)
 #ifdef linux_HOST_OS
-import Control.Concurrent (newEmptyMVar, putMVar, takeMVar)
+import Control.Concurrent (MVar, newEmptyMVar, putMVar, takeMVar)
 import Control.Exception (bracket_, finally)
 import Control.Monad (replicateM_, unless)
-import Foreign.C.Error (Errno(..))
+import Foreign.C.Error (Errno(..), throwErrnoIfMinus1Retry)
+import Foreign.C.Types (CInt(..))
+import Foreign.Marshal.Array (allocaArray, peekArray)
+import Foreign.Ptr (Ptr)
 import System.Environment (getExecutablePath)
 import System.IO (Handle, hClose, hFlush, hGetChar, hIsTerminalDevice, hPutStrLn, stderr, stdout)
 import System.Posix.IO (fdToHandle)
 import System.Posix.Process (executeFile)
 import System.Posix.Signals (Handler(Catch, CatchOnce, CatchInfo, CatchInfoOnce, Default, Ignore), SignalInfo(..),
                             SignalSpecificInfo(..), addSignal, blockSignals, emptySignalSet,
-                            getSignalMask, inSignalSet, installHandler, setSignalMask, sigHUP, unblockSignals)
+                            getSignalMask, inSignalSet, installHandler, setSignalMask, sigHUP, sigTERM, sigUSR1, unblockSignals)
 #endif
 import TUI.Mockup.Brick
 
@@ -61,6 +64,8 @@ main = do
     ["--info-scoped-hup"] -> observeInfoCaller 2 CatchInfo scoped
     ["--info-once-hup"] -> observeInfoCaller 1 CatchInfoOnce run
     ["--info-once-scoped-hup"] -> observeInfoCaller 1 CatchInfoOnce scoped
+    ["--mask-hup"] -> observeMaskedCaller run
+    ["--mask-scoped-hup"] -> observeMaskedCaller scoped
     ["--scoped-hup"] -> scoped `finally` do
       -- This caller continues after the session and chooses its own policy.
       previous <- installHandler sigHUP Ignore Nothing
@@ -127,11 +132,41 @@ observeDeliveries count makeHandler action = do
   arrived <- newEmptyMVar
   _ <- installHandler sigHUP (makeHandler (putMVar arrived ())) Nothing
   observeCaller action $ \control -> replicateM_ count $ do
-    original <- getSignalMask
-    if inSignalSet sigHUP original
-      then bracket_ (unblockSignals (addSignal sigHUP emptySignalSet)) (setSignalMask original)
-             (takeMVar arrived)
-      else takeMVar arrived
+    awaitDelivery arrived
+    checkpoint control "callback completed"
+
+awaitDelivery :: MVar () -> IO ()
+awaitDelivery arrived = do
+  original <- getSignalMask
+  if inSignalSet sigHUP original
+    then bracket_ (unblockSignals (addSignal sigHUP emptySignalSet)) (setSignalMask original)
+           (takeMVar arrived)
+    else takeMVar arrived
+
+-- Query sa_mask directly. The callback runs on an RTS thread, whose blocked
+-- signals do not describe the native action that queued the callback.
+foreign import capi unsafe "signal.h value NSIG" signalLimit :: CInt
+foreign import ccall unsafe "probe_hup_mask_members" hupMaskMembers :: Ptr CInt -> IO CInt
+
+hupActionMask :: IO [CInt]
+hupActionMask = allocaArray (fromIntegral signalLimit) $ \members -> do
+  count <- throwErrnoIfMinus1Retry "sigaction(SIGHUP)" (hupMaskMembers members)
+  peekArray (fromIntegral count) members
+
+observeMaskedCaller :: IO () -> IO ()
+observeMaskedCaller action = do
+  arrived <- newEmptyMVar
+  let requested = addSignal sigUSR1 (addSignal sigTERM emptySignalSet)
+      callback = hPutStrLn stderr "caller handled SIGHUP" >> putMVar arrived ()
+  _ <- installHandler sigHUP (Catch callback) (Just requested)
+  before <- hupActionMask
+  let verify = do
+        after <- hupActionMask
+        unless (after == before) $
+          fail ("SIGHUP action mask changed from " ++ show before ++ " to " ++ show after)
+  observeCaller (action `finally` verify) $ \control -> do
+    awaitDelivery arrived
+    verify
     checkpoint control "callback completed"
 
 waitForControllingClose :: IO ()

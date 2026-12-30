@@ -400,7 +400,8 @@ if brick
   policies.each do |policy, options|
     probes = if %i[custom blocked_custom].include?(policy)
                %w[--custom-hup --custom-scoped-hup --once-hup --once-scoped-hup
-                  --info-hup --info-scoped-hup --info-once-hup --info-once-scoped-hup]
+                  --info-hup --info-scoped-hup --info-once-hup --info-once-scoped-hup
+                  --mask-hup --mask-scoped-hup]
              else
                %w[--inspect-hup --inspect-scoped-hup]
              end

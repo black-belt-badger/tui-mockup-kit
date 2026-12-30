@@ -9,7 +9,7 @@ author: Marek Dudek
 maintainer: Marek Dudek
 category: User Interfaces
 build-type: Simple
-extra-source-files: test/PasteProbe.hs, test/paste.sh, test/fail-tcsetattr.c, test/output-write.c
+extra-source-files: test/PasteProbe.hs, test/paste.sh, test/hup-action-mask.c, test/fail-tcsetattr.c, test/output-write.c
 
 library
   exposed-modules: TUI.Mockup.Brick
