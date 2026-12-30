@@ -53,6 +53,23 @@ These are examples of a single versioned contract. Each demo owns its event name
 
 Run `./play --generated --check` from either demo. Before raw terminal mode, the loader restricts chart elements, checks references and coverage, and renders each declared view against the initial snapshot from a disposable session. It also tries the content-table rows and corresponding selection values. This checks structural compatibility on trusted local bundles. A valid event can still lead to an unintended state, and a later snapshot can contain different values. The demos’ acceptance traces exercise those outcomes. [Shared contract tests](test/contract.mjs)
 
+## SCXML consumed by the player
+
+Both generated files declare SCXML 1.0, an ECMAScript datamodel and an initial state. The player runs trusted local charts with one active leaf. It parses and compiles the manifest’s sibling chart using `@tinyactors/scxmljs`. Its loader permits the descendant elements `state`, `final`, `history`, `transition`, `onentry`, `onexit`, `datamodel`, `data` and `assign`, and rejects a `src` attribute on them. This is the subset the demo player consumes. [Loader](player/preview.mjs)
+
+| | Filing chart | Replay chart |
+| --- | --- | --- |
+| States | Two compound states, six playable leaves and shallow row history. Starts in `browse/amendment`. | Seventeen flat route/page states. Starts in `DaemonDraft`. The three endings are ordinary, resettable states on each route. |
+| Transitions | Row navigation, payload guards on `char`, ordered Enter guards, internal edits and cancellation through history. Find’s leaves inherit the parent transitions. | Named events select explicit targets without guards or payloads. Assignments on the transitions start an attempt, record an ending or clear the reply. |
+| Session data | Row entry writes `selected`. Edits update `query`, which clears on exit from Find. | `reply` clears on reset. `attempts`, `progress` and three ending flags persist across resets. |
+| Completion | Browse Esc or q reaches the final `closed`. | q reaches the final `closed` from every playable state. |
+
+**Before playback**, the loader requires exactly one manifest scene for each non-final chart leaf. Each scene’s mapped event names must cover exactly the events declared on that leaf and its ancestors. Multiple guarded transitions may share one event. Parents, history nodes and finals need no scene. A disposable session starts and settles, and the loader renders each declared view against the initial snapshot to check its data references. Chart fields used only by the application, such as replay’s `attempts`, need no display slot. [Binding manifest v1](#binding-manifest-v1)
+
+**During playback**, the terminal sends the mapped event, including its character payload when requested, and waits for the session to settle. The active leaf selects the scene, and the session snapshot supplies its slot values. A resize reads the same session. The terminal closes when the interpreter reports completion. The choice of state IDs, guards, assignment order, history and reset semantics belongs to each demo’s Haskell design. [Terminal driver](player/terminal.mjs) · [Filing chart](https://github.com/black-belt-badger/sec-edgar-brick-demo/blob/bfae023befe0a08100d6ede812bdfc289e49cb80/docs/generated/filings.scxml) · [Replay chart](https://github.com/black-belt-badger/ollama-brick-demo/blob/58e8219b97cf821429df1b8017a536444feaa8ee/docs/generated/chat.scxml)
+
+**What acceptance tests add.** Two temporary chart edits preserved the state names, events and data fields. One sent a 10-K match to the prior annual filing. The other appended `XX` on completion. Both loaded successfully and produced the changed outcomes. The shared tests exercise bundle compatibility. The demo tests establish which filing and which reply the reader should get. [Shared contract tests](test/contract.mjs)
+
 ## Generating Studio and SCXML
 
 Version 0.1.1.0 adds two Haskell modules used by both demo generators.
